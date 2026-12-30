@@ -2,50 +2,57 @@ rules_version = '2';
 
 // Assumed Data Model:
 // - Collection projects/{projectId}:
-//   ownerId: string (required, immutable, <= 128), title: string (required, 1..120),
-//   description: string (required, <= 1000), scope: string ('entire_life'|'period'|'event'),
-//   scopeDescription: string (required, <= 2000), subjectName: string (required, 1..120),
-//   subjectRelationship: string (required, <= 80), pov: string ('first_person'|'third_person'),
-//   tone: string ('warm_memoir'|'conversational'|'literary'|'journalistic'|'reflective'),
-//   isShared: bool, shareId: string (required, <= 64), pendingAnswersCount: int (0..50),
-//   recentSectionIds: list (<= 20), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+//   ownerId: string (required, immutable, <= 128), memberIds: list (1..50 unique UIDs, immutable to clients),
+//   members: map (1..50 entries of {name, role, relationship, joinedAt}, immutable to clients),
+//   title: string (1..120), description: string (<= 1000), scope: string ('entire_life'|'period'|'event'),
+//   scopeDescription: string (<= 2000), subjectName: string (1..120), subjectRelationship: string (<= 80),
+//   pov: string ('first_person'|'third_person'), tone: string ('warm_memoir'|'conversational'|'literary'|'journalistic'|'reflective'),
+//   isShared: bool (server-managed), pendingAnswersCount: int (0..50, server-managed),
+//   recentSectionIds: list (<= 20, server-managed), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+// - Subcollection projects/{projectId}/private/access:
+//   isShared: bool, shareId: string (<= 64), invitesEnabled: bool, inviteId: string (<= 64), updatedAt: string (10..40)
+//   (Owner-only read/delete; writes strictly server-only via Admin SDK so contributors can never see shareId or inviteId)
 // - Collection sections/{sectionId}:
-//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   ownerId: string (immutable, <= 128), memberIds: list (1..50, synced from project), projectId: string (immutable, <= 128),
 //   title: string (1..200), content: string (<= 20000), order: number (0..100000),
 //   timeLabel: string (<= 120), authorType: string ('ai'|'user'),
 //   sourceBatchId: string (<= 64), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
 // - Collection interviews/{turnId}:
-//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   ownerId: string (immutable, <= 128), memberIds: list (1..50, synced from project), projectId: string (immutable, <= 128),
 //   question: string (1..2000), questionType: string ('detail'|'clarify'|'idea_followup'|'review_followup'),
-//   answer: string (<= 10000), status: string ('pending'|'answered'|'skipped'|'incorporated'),
+//   answer: string (<= 10000), answeredByUid: string (<= 128), answeredByName: string (<= 120), answeredByRelationship: string (<= 80),
+//   status: string ('pending'|'answered'|'skipped'|'incorporated'),
 //   relatedIdeaId: string (<= 64), relatedCommentId: string (<= 64), batchId: string (<= 64),
 //   order: number (0..100000), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
 // - Collection ideas/{ideaId}:
-//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   ownerId: string (immutable, <= 128), memberIds: list (1..50, synced from project), projectId: string (immutable, <= 128),
+//   createdByUid: string (immutable, <= 128), createdByName: string (immutable, <= 120),
 //   category: string ('event'|'period'|'person'), title: string (1..200),
 //   notes: string (<= 2000), timeHint: string (<= 120), status: string ('queued'|'exploring'|'covered'),
 //   createdAt: string (immutable, 10..40), updatedAt: string (10..40)
 // - Collection outlineItems/{itemId}:
-//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   ownerId: string (immutable, <= 128), memberIds: list (1..50, synced from project), projectId: string (immutable, <= 128),
 //   kind: string ('period'|'event'|'person'), title: string (1..200),
 //   summary: string (<= 1500), dateLabel: string (<= 120), sortOrder: number (0..100000),
 //   people: list (<= 30), relatedSectionIds: list (<= 20),
 //   createdAt: string (immutable, 10..40), updatedAt: string (10..40)
 // - Collection comments/{commentId}:
-//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   ownerId: string (immutable, <= 128), memberIds: list (1..50, synced from project), projectId: string (immutable, <= 128),
+//   createdByUid: string (immutable, <= 128), createdByName: string (immutable, <= 120),
 //   targetType: string ('section'|'outline_item'|'outline_general'), targetId: string (<= 128),
 //   author: string ('user'|'ai'), category: string ('inaccurate'|'unclear'|'style'|'add'|'remove'|'edit'|'ai_prose'|'ai_consistency'),
 //   excerpt: string (<= 500), body: string (1..2000), suggestedText: string (<= 4000),
 //   status: string ('open'|'resolved'|'dismissed'), resolutionNote: string (<= 1000),
 //   createdAt: string (immutable, 10..40), updatedAt: string (10..40)
 //
-// Access Matrix (single-owner biography studio; public share links & sharing state are server-managed via Admin SDK):
-// - projects: get/list/delete: owner; create: authenticated owner with initial safe state (isShared==false, shareId=='', pendingAnswersCount==0, recentSectionIds==[]); update: owner (immutable: ownerId, createdAt, shareId, isShared, recentSectionIds)
-// - sections: get/list/delete: owner; create: owner of parent project with authorType == 'user'; update: owner (immutable: ownerId, projectId, createdAt)
-// - interviews: get/list/delete: owner; create: server-only (Admin SDK); update: owner transitioning pending -> answered (only answer, status, updatedAt)
-// - ideas: get/list/delete: owner; create: owner of parent project with status == 'queued'; update: owner (immutable: ownerId, projectId, createdAt)
-// - outlineItems: get/list/delete: owner; create/update: server-only (Admin SDK)
-// - comments: get/list/delete: owner; create: owner of parent project with author == 'user' and status == 'open'; update: owner (only status, resolutionNote, updatedAt)
+// Access Matrix (Owner + Invited Contributors; capability tokens live in owner-only private/access):
+// - projects: get/list: owner or member in memberIds; create: owner with initial solo state; update/delete: owner only (immutable: ownerId, createdAt, isShared, pendingAnswersCount, recentSectionIds, memberIds, members)
+// - projects/{projectId}/private/access: get/delete: project owner only; list/create/update: server-only (Admin SDK)
+// - sections: get/list: owner or member; create/update/delete: owner only (authorType=='user' on create)
+// - interviews: get/list: owner or member; create: server-only; update: active parent-project member transitioning pending -> answered with verified members[uid] name & relationship; delete: owner only
+// - ideas: get/list: owner or member; create: active parent-project member with verified members[uid].name; update: owner only; delete: owner or active-member creator
+// - outlineItems: get/list: owner or member; create/update: server-only; delete: owner only
+// - comments: get/list: owner or member; create: active parent-project member with author=='user' and verified members[uid].name; update/delete: owner or active-member comment creator
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -57,16 +64,53 @@ service cloud.firestore {
       return isAuthenticated() && resource.data.ownerId == request.auth.uid;
     }
 
+    function isDocMember() {
+      return isAuthenticated()
+        && (resource.data.ownerId == request.auth.uid
+          || request.auth.uid in resource.data.memberIds);
+    }
+
     function isIncomingOwner() {
       return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
     }
 
-    function projectOwnedByCaller(projectId) {
+    function projectExists(projectId) {
       return projectId is string
         && projectId.size() >= 1
         && projectId.size() <= 128
-        && exists(/databases/$(database)/documents/projects/$(projectId))
-        && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+        && exists(/databases/$(database)/documents/projects/$(projectId));
+    }
+
+    function parentProjectData(projectId) {
+      return get(/databases/$(database)/documents/projects/$(projectId)).data;
+    }
+
+    function isParentProjectOwner(projectId) {
+      return isAuthenticated()
+        && projectExists(projectId)
+        && parentProjectData(projectId).ownerId == request.auth.uid;
+    }
+
+    function isParentProjectMember(projectId) {
+      return isAuthenticated()
+        && projectExists(projectId)
+        && (parentProjectData(projectId).ownerId == request.auth.uid
+          || request.auth.uid in parentProjectData(projectId).get('memberIds', []));
+    }
+
+    function hasVerifiedMemberRecord(projectId) {
+      return parentProjectData(projectId).members is map
+        && request.auth.uid in parentProjectData(projectId).members
+        && parentProjectData(projectId).members[request.auth.uid] is map;
+    }
+
+    function callerMemberRecord(projectId) {
+      return parentProjectData(projectId).members[request.auth.uid];
+    }
+
+    function matchesParentProjectOwnership(data) {
+      return data.ownerId == parentProjectData(data.projectId).ownerId
+        && data.memberIds == parentProjectData(data.projectId).get('memberIds', [parentProjectData(data.projectId).ownerId]);
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -77,18 +121,43 @@ service cloud.firestore {
       return val is string && val.size() >= 10 && val.size() <= 40;
     }
 
+    function isValidMemberIds(listVal, ownerId) {
+      return listVal is list
+        && listVal.size() >= 1
+        && listVal.size() <= 50
+        && ownerId in listVal
+        && listVal.toSet().size() == listVal.size();
+    }
+
+    function isValidInitialOwnerMembers(membersMap, uid) {
+      return membersMap is map
+        && membersMap.keys().hasAll([uid])
+        && membersMap.keys().hasOnly([uid])
+        && membersMap[uid] is map
+        && membersMap[uid].keys().hasAll(['name', 'role', 'relationship', 'joinedAt'])
+        && membersMap[uid].keys().hasOnly(['name', 'role', 'relationship', 'joinedAt'])
+        && membersMap[uid].name is string && membersMap[uid].name.size() >= 1 && membersMap[uid].name.size() <= 120
+        && membersMap[uid].role == 'owner'
+        && membersMap[uid].relationship is string && membersMap[uid].relationship.size() >= 1 && membersMap[uid].relationship.size() <= 80
+        && isValidIsoString(membersMap[uid].joinedAt);
+    }
+
     function isValidProject(data) {
       return data.keys().hasAll([
-          'ownerId', 'title', 'description', 'scope', 'scopeDescription',
+          'ownerId', 'memberIds', 'members',
+          'title', 'description', 'scope', 'scopeDescription',
           'subjectName', 'subjectRelationship', 'pov', 'tone', 'isShared',
-          'shareId', 'pendingAnswersCount', 'recentSectionIds', 'createdAt', 'updatedAt'
+          'pendingAnswersCount', 'recentSectionIds', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'title', 'description', 'scope', 'scopeDescription',
+          'ownerId', 'memberIds', 'members',
+          'title', 'description', 'scope', 'scopeDescription',
           'subjectName', 'subjectRelationship', 'pov', 'tone', 'isShared',
-          'shareId', 'pendingAnswersCount', 'recentSectionIds', 'createdAt', 'updatedAt'
+          'pendingAnswersCount', 'recentSectionIds', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidMemberIds(data.memberIds, data.ownerId)
+        && data.members is map && data.members.size() >= 1 && data.members.size() <= 50
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.description is string && data.description.size() <= 1000
         && data.scope in ['entire_life', 'period', 'event']
@@ -98,7 +167,6 @@ service cloud.firestore {
         && data.pov in ['first_person', 'third_person']
         && data.tone in ['warm_memoir', 'conversational', 'literary', 'journalistic', 'reflective']
         && data.isShared is bool
-        && data.shareId is string && data.shareId.size() <= 64
         && data.pendingAnswersCount is int && data.pendingAnswersCount >= 0 && data.pendingAnswersCount <= 50
         && data.recentSectionIds is list && data.recentSectionIds.size() <= 20
         && isValidIsoString(data.createdAt)
@@ -107,14 +175,15 @@ service cloud.firestore {
 
     function isValidSection(data) {
       return data.keys().hasAll([
-          'ownerId', 'projectId', 'title', 'content', 'order',
+          'ownerId', 'memberIds', 'projectId', 'title', 'content', 'order',
           'timeLabel', 'authorType', 'sourceBatchId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'projectId', 'title', 'content', 'order',
+          'ownerId', 'memberIds', 'projectId', 'title', 'content', 'order',
           'timeLabel', 'authorType', 'sourceBatchId', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidMemberIds(data.memberIds, data.ownerId)
         && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.content is string && data.content.size() <= 20000
@@ -128,20 +197,26 @@ service cloud.firestore {
 
     function isValidInterview(data) {
       return data.keys().hasAll([
-          'ownerId', 'projectId', 'question', 'questionType', 'answer',
+          'ownerId', 'memberIds', 'projectId', 'question', 'questionType', 'answer',
+          'answeredByUid', 'answeredByName', 'answeredByRelationship',
           'status', 'relatedIdeaId', 'relatedCommentId', 'batchId', 'order',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'projectId', 'question', 'questionType', 'answer',
+          'ownerId', 'memberIds', 'projectId', 'question', 'questionType', 'answer',
+          'answeredByUid', 'answeredByName', 'answeredByRelationship',
           'status', 'relatedIdeaId', 'relatedCommentId', 'batchId', 'order',
           'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidMemberIds(data.memberIds, data.ownerId)
         && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
         && data.question is string && data.question.size() >= 1 && data.question.size() <= 2000
         && data.questionType in ['detail', 'clarify', 'idea_followup', 'review_followup']
         && data.answer is string && data.answer.size() <= 10000
+        && data.answeredByUid is string && data.answeredByUid.size() <= 128
+        && data.answeredByName is string && data.answeredByName.size() <= 120
+        && data.answeredByRelationship is string && data.answeredByRelationship.size() <= 80
         && data.status in ['pending', 'answered', 'skipped', 'incorporated']
         && data.relatedIdeaId is string && data.relatedIdeaId.size() <= 64
         && data.relatedCommentId is string && data.relatedCommentId.size() <= 64
@@ -153,15 +228,18 @@ service cloud.firestore {
 
     function isValidIdea(data) {
       return data.keys().hasAll([
-          'ownerId', 'projectId', 'category', 'title', 'notes',
-          'timeHint', 'status', 'createdAt', 'updatedAt'
+          'ownerId', 'memberIds', 'projectId', 'createdByUid', 'createdByName',
+          'category', 'title', 'notes', 'timeHint', 'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'projectId', 'category', 'title', 'notes',
-          'timeHint', 'status', 'createdAt', 'updatedAt'
+          'ownerId', 'memberIds', 'projectId', 'createdByUid', 'createdByName',
+          'category', 'title', 'notes', 'timeHint', 'status', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidMemberIds(data.memberIds, data.ownerId)
         && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
         && data.category in ['event', 'period', 'person']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.notes is string && data.notes.size() <= 2000
@@ -173,17 +251,20 @@ service cloud.firestore {
 
     function isValidComment(data) {
       return data.keys().hasAll([
-          'ownerId', 'projectId', 'targetType', 'targetId', 'author',
-          'category', 'excerpt', 'body', 'suggestedText', 'status',
-          'resolutionNote', 'createdAt', 'updatedAt'
+          'ownerId', 'memberIds', 'projectId', 'createdByUid', 'createdByName',
+          'targetType', 'targetId', 'author', 'category', 'excerpt', 'body',
+          'suggestedText', 'status', 'resolutionNote', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'ownerId', 'projectId', 'targetType', 'targetId', 'author',
-          'category', 'excerpt', 'body', 'suggestedText', 'status',
-          'resolutionNote', 'createdAt', 'updatedAt'
+          'ownerId', 'memberIds', 'projectId', 'createdByUid', 'createdByName',
+          'targetType', 'targetId', 'author', 'category', 'excerpt', 'body',
+          'suggestedText', 'status', 'resolutionNote', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && isValidMemberIds(data.memberIds, data.ownerId)
         && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
+        && data.createdByUid is string && data.createdByUid.size() <= 128
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
         && data.targetType in ['section', 'outline_item', 'outline_general']
         && data.targetId is string && data.targetId.size() <= 128
         && data.author in ['user', 'ai']
@@ -198,83 +279,122 @@ service cloud.firestore {
     }
 
     match /projects/{projectId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocMember();
       allow create: if isIncomingOwner()
         && isValidProject(request.resource.data)
+        && request.resource.data.memberIds == [request.auth.uid]
+        && isValidInitialOwnerMembers(request.resource.data.members, request.auth.uid)
         && request.resource.data.isShared == false
-        && request.resource.data.shareId == ''
         && request.resource.data.pendingAnswersCount == 0
         && request.resource.data.recentSectionIds.size() == 0;
       allow update: if isDocOwner()
-        && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'shareId', 'isShared', 'recentSectionIds'])
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'createdAt', 'isShared', 'pendingAnswersCount',
+          'recentSectionIds', 'memberIds', 'members'
+        ])
         && isValidProject(request.resource.data);
       allow delete: if isDocOwner();
+
+      // Owner-only private access document holding secret shareId & inviteId tokens
+      match /private/access {
+        allow get, delete: if isParentProjectOwner(projectId);
+        allow list, create, update: if false;
+      }
     }
 
     match /sections/{sectionId} {
-      allow get, list: if isDocOwner();
-      allow create: if isIncomingOwner()
-        && projectOwnedByCaller(request.resource.data.projectId)
-        && request.resource.data.authorType == 'user'
-        && isValidSection(request.resource.data);
+      allow get, list: if isDocMember();
+      allow create: if isAuthenticated()
+        && isValidSection(request.resource.data)
+        && isParentProjectOwner(request.resource.data.projectId)
+        && matchesParentProjectOwnership(request.resource.data)
+        && request.resource.data.authorType == 'user';
       allow update: if isDocOwner()
-        && areImmutableFieldsUnchanged(['ownerId', 'projectId', 'createdAt'])
+        && areImmutableFieldsUnchanged(['ownerId', 'memberIds', 'projectId', 'createdAt'])
         && isValidSection(request.resource.data);
       allow delete: if isDocOwner();
     }
 
     match /interviews/{turnId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocMember();
       allow create: if false;
-      allow update: if isDocOwner()
+      allow update: if isDocMember()
+        && isParentProjectMember(resource.data.projectId)
+        && hasVerifiedMemberRecord(resource.data.projectId)
         && areImmutableFieldsUnchanged([
-          'ownerId', 'projectId', 'question', 'questionType',
+          'ownerId', 'memberIds', 'projectId', 'question', 'questionType',
           'relatedIdeaId', 'relatedCommentId', 'batchId', 'order', 'createdAt'
         ])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answer', 'status', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'answer', 'answeredByUid', 'answeredByName', 'answeredByRelationship', 'status', 'updatedAt'
+        ])
         && resource.data.status == 'pending'
         && isValidInterview(request.resource.data)
         && request.resource.data.status == 'answered'
-        && request.resource.data.answer.size() >= 1;
+        && request.resource.data.answer.size() >= 1
+        && request.resource.data.answeredByUid == request.auth.uid
+        && request.resource.data.answeredByName == callerMemberRecord(resource.data.projectId).name
+        && request.resource.data.answeredByRelationship == callerMemberRecord(resource.data.projectId).relationship;
       allow delete: if isDocOwner();
     }
 
     match /ideas/{ideaId} {
-      allow get, list: if isDocOwner();
-      allow create: if isIncomingOwner()
-        && projectOwnedByCaller(request.resource.data.projectId)
-        && request.resource.data.status == 'queued'
-        && isValidIdea(request.resource.data);
+      allow get, list: if isDocMember();
+      allow create: if isAuthenticated()
+        && isValidIdea(request.resource.data)
+        && isParentProjectMember(request.resource.data.projectId)
+        && hasVerifiedMemberRecord(request.resource.data.projectId)
+        && matchesParentProjectOwnership(request.resource.data)
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.createdByName == callerMemberRecord(request.resource.data.projectId).name
+        && request.resource.data.status == 'queued';
       allow update: if isDocOwner()
-        && areImmutableFieldsUnchanged(['ownerId', 'projectId', 'createdAt'])
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'memberIds', 'projectId', 'createdByUid', 'createdByName', 'createdAt'
+        ])
         && isValidIdea(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner()
+        || (isDocMember()
+          && isParentProjectMember(resource.data.projectId)
+          && resource.data.get('createdByUid', '') == request.auth.uid);
     }
 
     match /outlineItems/{itemId} {
-      allow get, list: if isDocOwner();
+      allow get, list: if isDocMember();
       allow create, update: if false;
       allow delete: if isDocOwner();
     }
 
     match /comments/{commentId} {
-      allow get, list: if isDocOwner();
-      allow create: if isIncomingOwner()
-        && projectOwnedByCaller(request.resource.data.projectId)
+      allow get, list: if isDocMember();
+      allow create: if isAuthenticated()
         && isValidComment(request.resource.data)
+        && isParentProjectMember(request.resource.data.projectId)
+        && hasVerifiedMemberRecord(request.resource.data.projectId)
+        && matchesParentProjectOwnership(request.resource.data)
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.createdByName == callerMemberRecord(request.resource.data.projectId).name
         && request.resource.data.author == 'user'
         && request.resource.data.category in ['inaccurate', 'unclear', 'style', 'add', 'remove', 'edit']
         && request.resource.data.status == 'open'
         && request.resource.data.suggestedText == ''
         && request.resource.data.resolutionNote == '';
-      allow update: if isDocOwner()
+      allow update: if (isDocOwner()
+          || (isDocMember()
+            && isParentProjectMember(resource.data.projectId)
+            && resource.data.get('createdByUid', '') == request.auth.uid))
         && areImmutableFieldsUnchanged([
-          'ownerId', 'projectId', 'targetType', 'targetId', 'author',
-          'category', 'excerpt', 'body', 'suggestedText', 'createdAt'
+          'ownerId', 'memberIds', 'projectId', 'createdByUid', 'createdByName',
+          'targetType', 'targetId', 'author', 'category', 'excerpt', 'body', 'suggestedText', 'createdAt'
         ])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolutionNote', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'resolutionNote', 'updatedAt'
+        ])
         && isValidComment(request.resource.data);
-      allow delete: if isDocOwner();
+      allow delete: if isDocOwner()
+        || (isDocMember()
+          && isParentProjectMember(resource.data.projectId)
+          && resource.data.get('createdByUid', '') == request.auth.uid);
     }
 
     match /{document=**} {

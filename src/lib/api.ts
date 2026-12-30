@@ -1,5 +1,10 @@
 import { auth } from './firebase';
-import type { InterviewTurn, RewritePreview, SharedStoryPayload } from '../types';
+import type {
+  InterviewTurn,
+  InvitePreview,
+  RewritePreview,
+  SharedStoryPayload,
+} from '../types';
 
 async function authHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
@@ -25,6 +30,27 @@ async function postJson<T>(url: string, body: Record<string, unknown>): Promise<
     throw new Error(data.error || `Request failed (${res.status})`);
   }
   return data as T;
+}
+
+async function deleteJson<T>(url: string): Promise<T> {
+  const headers = await authHeaders();
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export async function backfillMyProjects(): Promise<{
+  ok: boolean;
+  migratedProjects: number;
+  updatedDocs: number;
+}> {
+  return postJson('/api/projects/backfill', {});
 }
 
 export async function fetchNextQuestion(params: {
@@ -85,6 +111,38 @@ export async function updateProjectSharingApi(
   options: { isShared?: boolean; regenerate?: boolean }
 ): Promise<{ isShared: boolean; shareId: string }> {
   return postJson(`/api/projects/${encodeURIComponent(projectId)}/sharing`, options);
+}
+
+export async function updateProjectInvitesApi(
+  projectId: string,
+  options: { invitesEnabled?: boolean; regenerate?: boolean }
+): Promise<{ invitesEnabled: boolean; inviteId: string }> {
+  return postJson(`/api/projects/${encodeURIComponent(projectId)}/invites`, options);
+}
+
+export async function fetchInvitePreview(inviteId: string): Promise<InvitePreview> {
+  const res = await fetch(`/api/invites/${encodeURIComponent(inviteId)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not load invitation.');
+  }
+  return data as InvitePreview;
+}
+
+export async function joinProjectByInvite(
+  inviteId: string,
+  input: { name?: string; relationship?: string }
+): Promise<{ projectId: string; role: 'owner' | 'contributor'; alreadyMember: boolean }> {
+  return postJson(`/api/invites/${encodeURIComponent(inviteId)}/join`, input);
+}
+
+export async function removeProjectMemberApi(
+  projectId: string,
+  memberUid: string
+): Promise<{ ok: boolean; memberIds: string[] }> {
+  return deleteJson(
+    `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberUid)}`
+  );
 }
 
 export async function fetchSharedStory(shareId: string): Promise<SharedStoryPayload> {

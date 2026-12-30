@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { GoogleGenAI } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -26,6 +26,8 @@ const app = express();
 app.use(express.json({ limit: '2mb' }));
 
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const CHILD_COLLECTIONS = ['sections', 'interviews', 'ideas', 'outlineItems', 'comments'];
+const MAX_PROJECT_MEMBERS = 50;
 
 function nowIso() {
   return new Date().toISOString();
@@ -46,6 +48,18 @@ function safeStringArray(value, maxItems = 20, maxItemLen = 120) {
     .filter((item) => typeof item === 'string' && item.trim().length > 0)
     .slice(0, maxItems)
     .map((item) => item.trim().slice(0, maxItemLen));
+}
+
+function getNormalizedMemberIds(project) {
+  const list = Array.isArray(project.memberIds) ? project.memberIds : [];
+  const set = new Set([project.ownerId, ...list.filter((id) => typeof id === 'string' && id)]);
+  return Array.from(set).slice(0, MAX_PROJECT_MEMBERS);
+}
+
+function isProjectMember(project, uid) {
+  if (!project || !uid) return false;
+  if (project.ownerId === uid) return true;
+  return Array.isArray(project.memberIds) && project.memberIds.includes(uid);
 }
 
 function toneLabel(tone) {
@@ -70,6 +84,33 @@ function scopeLabel(scope) {
   if (scope === 'period') return 'a particular period of life';
   if (scope === 'event') return 'a key life event or episode';
   return 'an entire life story';
+}
+
+async function commitBatchedUpdates(updates) {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+    const batch = adminDb.batch();
+    for (const item of updates.slice(i, i + CHUNK_SIZE)) {
+      batch.update(item.ref, item.data);
+    }
+    await batch.commit();
+  }
+}
+
+async function syncMemberIdsToProjectChildren(projectId, memberIds) {
+  const updates = [];
+  for (const colName of CHILD_COLLECTIONS) {
+    const snap = await adminDb
+      .collection(colName)
+      .where('projectId', '==', projectId)
+      .get();
+    for (const doc of snap.docs) {
+      updates.push({ ref: doc.ref, data: { memberIds } });
+    }
+  }
+  if (updates.length > 0) {
+    await commitBatchedUpdates(updates);
+  }
 }
 
 async function callGeminiJSON(systemInstruction, userPrompt) {
@@ -124,13 +165,14 @@ async function requireAuth(req, res, next) {
   try {
     const decoded = await adminAuth.verifyIdToken(token);
     req.uid = decoded.uid;
+    req.userName = safeString(decoded.name || (decoded.email ? decoded.email.split('@')[0] : ''), 120, 'Contributor');
     return next();
-  } catch (err) {
+  } catch {
     return res.status(401).json({ error: 'Invalid or expired authentication token.' });
   }
 }
 
-async function loadProjectContext(projectId, uid) {
+async function loadProjectContext(projectId, uid, { requireOwner = false } = {}) {
   const projectSnap = await adminDb.collection('projects').doc(projectId).get();
   if (!projectSnap.exists) {
     const err = new Error('Project not found.');
@@ -138,39 +180,27 @@ async function loadProjectContext(projectId, uid) {
     throw err;
   }
   const project = { id: projectSnap.id, ...projectSnap.data() };
-  if (project.ownerId !== uid) {
+  if (requireOwner) {
+    if (project.ownerId !== uid) {
+      const err = new Error('Only the biography owner can perform this action.');
+      err.status = 403;
+      throw err;
+    }
+  } else if (!isProjectMember(project, uid)) {
     const err = new Error('You do not have access to this project.');
     err.status = 403;
     throw err;
   }
 
+  const memberIds = getNormalizedMemberIds(project);
+
   const [sectionsSnap, interviewsSnap, ideasSnap, outlineSnap, commentsSnap] =
     await Promise.all([
-      adminDb
-        .collection('sections')
-        .where('ownerId', '==', uid)
-        .where('projectId', '==', projectId)
-        .get(),
-      adminDb
-        .collection('interviews')
-        .where('ownerId', '==', uid)
-        .where('projectId', '==', projectId)
-        .get(),
-      adminDb
-        .collection('ideas')
-        .where('ownerId', '==', uid)
-        .where('projectId', '==', projectId)
-        .get(),
-      adminDb
-        .collection('outlineItems')
-        .where('ownerId', '==', uid)
-        .where('projectId', '==', projectId)
-        .get(),
-      adminDb
-        .collection('comments')
-        .where('ownerId', '==', uid)
-        .where('projectId', '==', projectId)
-        .get(),
+      adminDb.collection('sections').where('projectId', '==', projectId).get(),
+      adminDb.collection('interviews').where('projectId', '==', projectId).get(),
+      adminDb.collection('ideas').where('projectId', '==', projectId).get(),
+      adminDb.collection('outlineItems').where('projectId', '==', projectId).get(),
+      adminDb.collection('comments').where('projectId', '==', projectId).get(),
     ]);
 
   const sections = sectionsSnap.docs
@@ -189,10 +219,18 @@ async function loadProjectContext(projectId, uid) {
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
 
-  return { project, sections, interviews, ideas, outlineItems, comments };
+  return { project, memberIds, sections, interviews, ideas, outlineItems, comments };
 }
 
 function summarizeContextForPrompt({ project, sections, interviews, ideas, outlineItems, comments }) {
+  const membersList = project.members
+    ? Object.values(project.members).map((m) => ({
+        name: m.name,
+        role: m.role,
+        relationship: m.relationship,
+      }))
+    : [];
+
   return {
     project: {
       title: project.title,
@@ -203,6 +241,7 @@ function summarizeContextForPrompt({ project, sections, interviews, ideas, outli
       subjectRelationship: project.subjectRelationship,
       pov: povLabel(project.pov, project.subjectName),
       tone: toneLabel(project.tone),
+      collaborators: membersList,
     },
     sections: sections.map((s) => ({
       id: s.id,
@@ -232,6 +271,7 @@ function summarizeContextForPrompt({ project, sections, interviews, ideas, outli
         timeHint: i.timeHint,
         notes: i.notes,
         status: i.status,
+        suggestedBy: i.createdByName || '',
       })),
     openUserComments: comments
       .filter((c) => c.author === 'user' && c.status === 'open')
@@ -242,22 +282,25 @@ function summarizeContextForPrompt({ project, sections, interviews, ideas, outli
         category: c.category,
         excerpt: c.excerpt,
         body: c.body,
+        commentBy: c.createdByName || '',
       })),
     recentInterviews: interviews.slice(-15).map((t) => ({
       id: t.id,
       questionType: t.questionType,
       question: t.question,
       answer: t.answer,
+      answeredBy: t.answeredByName
+        ? `${t.answeredByName}${t.answeredByRelationship ? ` (${t.answeredByRelationship})` : ''}`
+        : '',
       status: t.status,
     })),
   };
 }
 
-async function replaceOutlineItems(uid, projectId, rawItems, validSectionIds) {
+async function replaceOutlineItems(ownerId, memberIds, projectId, rawItems, validSectionIds) {
   if (!Array.isArray(rawItems)) return;
   const existingSnap = await adminDb
     .collection('outlineItems')
-    .where('ownerId', '==', uid)
     .where('projectId', '==', projectId)
     .get();
 
@@ -277,7 +320,8 @@ async function replaceOutlineItems(uid, projectId, rawItems, validSectionIds) {
       ? item.relatedSectionIds.filter((sid) => validSectionIds.has(sid)).slice(0, 20)
       : [];
     batch.set(ref, {
-      ownerId: uid,
+      ownerId,
+      memberIds,
       projectId,
       kind,
       title,
@@ -302,8 +346,162 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+function privateAccessRef(projectId) {
+  return adminDb.collection('projects').doc(projectId).collection('private').doc('access');
+}
+
+// Idempotent non-destructive backfill for existing single-author projects & child docs
+app.post('/api/projects/backfill', requireAuth, async (req, res) => {
+  try {
+    const projectsSnap = await adminDb
+      .collection('projects')
+      .where('ownerId', '==', req.uid)
+      .get();
+
+    const updates = [];
+    let migratedProjects = 0;
+    const ts = nowIso();
+
+    for (const pDoc of projectsSnap.docs) {
+      const p = pDoc.data();
+      const memberIds = getNormalizedMemberIds(p);
+      const existingMembers = p.members && typeof p.members === 'object' ? { ...p.members } : {};
+
+      const ownerName =
+        safeString(existingMembers[p.ownerId]?.name, 120) || req.userName || 'Author';
+      const ownerRel =
+        safeString(existingMembers[p.ownerId]?.relationship, 80) ||
+        (p.subjectRelationship === 'Myself' ? 'Subject & Author' : 'Biography Owner');
+
+      let projectNeedsUpdate = false;
+      if (!Array.isArray(p.memberIds) || !p.memberIds.includes(p.ownerId)) {
+        projectNeedsUpdate = true;
+      }
+      if (
+        !existingMembers[p.ownerId] ||
+        !existingMembers[p.ownerId].name ||
+        !existingMembers[p.ownerId].relationship
+      ) {
+        existingMembers[p.ownerId] = {
+          name: ownerName,
+          role: 'owner',
+          relationship: ownerRel,
+          joinedAt: existingMembers[p.ownerId]?.joinedAt || p.createdAt || ts,
+        };
+        projectNeedsUpdate = true;
+      }
+
+      const hasLegacySecretsOnProject =
+        'shareId' in p || 'inviteId' in p || 'invitesEnabled' in p;
+      if (hasLegacySecretsOnProject) {
+        projectNeedsUpdate = true;
+      }
+
+      // Ensure owner-only private/access doc exists and preserves any legacy shareId/inviteId
+      const accessRef = privateAccessRef(pDoc.id);
+      const accessSnap = await accessRef.get();
+      if (!accessSnap.exists || hasLegacySecretsOnProject) {
+        const curAccess = accessSnap.exists ? accessSnap.data() : {};
+        await accessRef.set(
+          {
+            isShared:
+              typeof curAccess.isShared === 'boolean'
+                ? curAccess.isShared
+                : Boolean(p.isShared),
+            shareId:
+              typeof curAccess.shareId === 'string' && curAccess.shareId
+                ? curAccess.shareId
+                : typeof p.shareId === 'string'
+                ? p.shareId
+                : '',
+            invitesEnabled:
+              typeof curAccess.invitesEnabled === 'boolean'
+                ? curAccess.invitesEnabled
+                : Boolean(p.invitesEnabled),
+            inviteId:
+              typeof curAccess.inviteId === 'string' && curAccess.inviteId
+                ? curAccess.inviteId
+                : typeof p.inviteId === 'string'
+                ? p.inviteId
+                : '',
+            updatedAt: ts,
+          },
+          { merge: true }
+        );
+      }
+
+      if (projectNeedsUpdate) {
+        migratedProjects += 1;
+        const patch = {
+          memberIds,
+          members: existingMembers,
+        };
+        if ('shareId' in p) patch.shareId = FieldValue.delete();
+        if ('inviteId' in p) patch.inviteId = FieldValue.delete();
+        if ('invitesEnabled' in p) patch.invitesEnabled = FieldValue.delete();
+        updates.push({ ref: pDoc.ref, data: patch });
+      }
+
+      // Backfill child docs so memberIds and attribution fields exist cleanly
+      for (const colName of CHILD_COLLECTIONS) {
+        const snap = await adminDb
+          .collection(colName)
+          .where('projectId', '==', pDoc.id)
+          .get();
+
+        for (const cDoc of snap.docs) {
+          const d = cDoc.data();
+          const patch = {};
+          if (!Array.isArray(d.memberIds) || !d.memberIds.includes(p.ownerId)) {
+            patch.memberIds = memberIds;
+          }
+          if (colName === 'interviews') {
+            if (typeof d.answeredByUid !== 'string') {
+              patch.answeredByUid =
+                d.status === 'answered' || d.status === 'incorporated' ? p.ownerId : '';
+            }
+            if (typeof d.answeredByName !== 'string') {
+              patch.answeredByName =
+                d.status === 'answered' || d.status === 'incorporated' ? ownerName : '';
+            }
+            if (typeof d.answeredByRelationship !== 'string') {
+              patch.answeredByRelationship =
+                d.status === 'answered' || d.status === 'incorporated' ? ownerRel : '';
+            }
+          }
+          if (colName === 'ideas') {
+            if (typeof d.createdByUid !== 'string') patch.createdByUid = p.ownerId;
+            if (typeof d.createdByName !== 'string') patch.createdByName = ownerName;
+          }
+          if (colName === 'comments') {
+            if (typeof d.createdByUid !== 'string') {
+              patch.createdByUid = d.author === 'ai' ? '' : p.ownerId;
+            }
+            if (typeof d.createdByName !== 'string') {
+              patch.createdByName = d.author === 'ai' ? 'AI Editor' : ownerName;
+            }
+          }
+
+          if (Object.keys(patch).length > 0) {
+            updates.push({ ref: cDoc.ref, data: patch });
+          }
+        }
+      }
+    }
+
+    if (updates.length > 0) {
+      await commitBatchedUpdates(updates);
+    }
+
+    return res.json({ ok: true, migratedProjects, updatedDocs: updates.length });
+  } catch (err) {
+    console.error('Error in /api/projects/backfill:', err);
+    return res.status(500).json({ error: 'Could not migrate existing projects.' });
+  }
+});
+
 // Public read-only shared story endpoint (serves only safe manuscript & outline fields)
-// shareId is server-generated as "<projectId>_<24-hex>" so lookup is O(1) and immune to cross-user collisions
+// Verifies shareId against owner-only private/access document (never exposed to contributors)
 app.get('/api/shared/:shareId', async (req, res) => {
   const shareId = safeString(req.params.shareId, 64);
   const sepIndex = shareId.lastIndexOf('_');
@@ -312,27 +510,28 @@ app.get('/api/shared/:shareId', async (req, res) => {
   }
   const projectId = shareId.slice(0, sepIndex);
   try {
-    const projectDoc = await adminDb.collection('projects').doc(projectId).get();
+    const [projectDoc, accessDoc] = await Promise.all([
+      adminDb.collection('projects').doc(projectId).get(),
+      privateAccessRef(projectId).get(),
+    ]);
     if (!projectDoc.exists) {
       return res.status(404).json({ error: 'This story is private or no longer shared.' });
     }
 
     const p = projectDoc.data();
-    if (!p || p.isShared !== true || p.shareId !== shareId) {
+    const access = accessDoc.exists ? accessDoc.data() : null;
+    const validViaAccess =
+      access && access.isShared === true && access.shareId === shareId;
+    const validViaLegacy =
+      !access && p && p.isShared === true && p.shareId === shareId;
+
+    if (!p || (!validViaAccess && !validViaLegacy)) {
       return res.status(404).json({ error: 'This story is private or no longer shared.' });
     }
 
     const [sectionsSnap, outlineSnap] = await Promise.all([
-      adminDb
-        .collection('sections')
-        .where('ownerId', '==', p.ownerId)
-        .where('projectId', '==', projectDoc.id)
-        .get(),
-      adminDb
-        .collection('outlineItems')
-        .where('ownerId', '==', p.ownerId)
-        .where('projectId', '==', projectDoc.id)
-        .get(),
+      adminDb.collection('sections').where('projectId', '==', projectDoc.id).get(),
+      adminDb.collection('outlineItems').where('projectId', '==', projectDoc.id).get(),
     ]);
 
     const sections = sectionsSnap.docs
@@ -384,7 +583,7 @@ app.get('/api/shared/:shareId', async (req, res) => {
   }
 });
 
-// Server-managed sharing toggle & collision-proof shareId generation
+// Server-managed sharing toggle & collision-proof shareId generation (Owner-only, stored in private/access)
 app.post('/api/projects/:projectId/sharing', requireAuth, async (req, res) => {
   const projectId = safeString(req.params.projectId, 128);
   const regenerate = Boolean(req.body?.regenerate);
@@ -396,34 +595,48 @@ app.post('/api/projects/:projectId/sharing', requireAuth, async (req, res) => {
   }
 
   try {
-    const ref = adminDb.collection('projects').doc(projectId);
-    const snap = await ref.get();
-    if (!snap.exists) {
+    const projRef = adminDb.collection('projects').doc(projectId);
+    const accessRef = privateAccessRef(projectId);
+    const [projSnap, accessSnap] = await Promise.all([projRef.get(), accessRef.get()]);
+    if (!projSnap.exists) {
       return res.status(404).json({ error: 'Project not found.' });
     }
-    const data = snap.data();
+    const data = projSnap.data();
     if (!data || data.ownerId !== req.uid) {
-      return res.status(403).json({ error: 'You do not have access to this project.' });
+      return res.status(403).json({ error: 'Only the biography owner can manage sharing.' });
     }
 
+    const cur = accessSnap.exists ? accessSnap.data() : {};
+    const currentShareId = typeof cur.shareId === 'string' ? cur.shareId : '';
     const nextIsShared =
-      requestedShared !== undefined ? requestedShared : Boolean(data.isShared);
+      requestedShared !== undefined ? requestedShared : Boolean(cur.isShared ?? data.isShared);
     const hasValidExisting =
-      typeof data.shareId === 'string' &&
-      data.shareId.startsWith(`${projectId}_`) &&
-      data.shareId.length >= projectId.length + 17;
+      currentShareId.startsWith(`${projectId}_`) &&
+      currentShareId.length >= projectId.length + 17;
 
     const nextShareId =
       regenerate || (nextIsShared && !hasValidExisting)
         ? `${projectId}_${crypto.randomBytes(12).toString('hex')}`
-        : data.shareId || '';
+        : currentShareId;
 
     const ts = nowIso();
-    await ref.update({
+    const batch = adminDb.batch();
+    batch.set(
+      accessRef,
+      {
+        isShared: nextIsShared,
+        shareId: nextShareId,
+        invitesEnabled: Boolean(cur.invitesEnabled),
+        inviteId: typeof cur.inviteId === 'string' ? cur.inviteId : '',
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+    batch.update(projRef, {
       isShared: nextIsShared,
-      shareId: nextShareId,
       updatedAt: ts,
     });
+    await batch.commit();
 
     return res.json({ isShared: nextIsShared, shareId: nextShareId });
   } catch (err) {
@@ -432,7 +645,220 @@ app.post('/api/projects/:projectId/sharing', requireAuth, async (req, res) => {
   }
 });
 
-// 1. Ask the next AI interview question
+// Server-managed collaborator invite link toggle & regeneration (Owner-only, stored in private/access)
+app.post('/api/projects/:projectId/invites', requireAuth, async (req, res) => {
+  const projectId = safeString(req.params.projectId, 128);
+  const regenerate = Boolean(req.body?.regenerate);
+  const requestedEnabled =
+    typeof req.body?.invitesEnabled === 'boolean' ? req.body.invitesEnabled : undefined;
+
+  if (!projectId) {
+    return res.status(400).json({ error: 'projectId is required.' });
+  }
+
+  try {
+    const projRef = adminDb.collection('projects').doc(projectId);
+    const accessRef = privateAccessRef(projectId);
+    const [projSnap, accessSnap] = await Promise.all([projRef.get(), accessRef.get()]);
+    if (!projSnap.exists) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    const data = projSnap.data();
+    if (!data || data.ownerId !== req.uid) {
+      return res.status(403).json({ error: 'Only the biography owner can manage collaborator invites.' });
+    }
+
+    const cur = accessSnap.exists ? accessSnap.data() : {};
+    const currentInviteId = typeof cur.inviteId === 'string' ? cur.inviteId : '';
+    const nextEnabled =
+      requestedEnabled !== undefined ? requestedEnabled : Boolean(cur.invitesEnabled);
+    const hasValidExisting =
+      currentInviteId.startsWith(`${projectId}_`) &&
+      currentInviteId.length >= projectId.length + 17;
+
+    const nextInviteId =
+      regenerate || (nextEnabled && !hasValidExisting)
+        ? `${projectId}_${crypto.randomBytes(12).toString('hex')}`
+        : currentInviteId;
+
+    const ts = nowIso();
+    await accessRef.set(
+      {
+        isShared: Boolean(cur.isShared ?? data.isShared),
+        shareId: typeof cur.shareId === 'string' ? cur.shareId : '',
+        invitesEnabled: nextEnabled,
+        inviteId: nextInviteId,
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+
+    return res.json({ invitesEnabled: nextEnabled, inviteId: nextInviteId });
+  } catch (err) {
+    console.error('Error updating collaborator invites:', err);
+    return res.status(500).json({ error: 'Could not update invite settings.' });
+  }
+});
+
+// Public non-PII invite preview for /invite/:inviteId (verified against private/access)
+app.get('/api/invites/:inviteId', async (req, res) => {
+  const inviteId = safeString(req.params.inviteId, 64);
+  const sepIndex = inviteId.lastIndexOf('_');
+  if (!inviteId || sepIndex <= 0 || inviteId.length < 16) {
+    return res.status(404).json({ error: 'This collaborator invite link is invalid.' });
+  }
+  const projectId = inviteId.slice(0, sepIndex);
+  try {
+    const [projSnap, accessSnap] = await Promise.all([
+      adminDb.collection('projects').doc(projectId).get(),
+      privateAccessRef(projectId).get(),
+    ]);
+    if (!projSnap.exists || !accessSnap.exists) {
+      return res.status(404).json({ error: 'This collaborator invite link is no longer active.' });
+    }
+    const p = projSnap.data();
+    const access = accessSnap.data();
+    if (!p || !access || access.invitesEnabled !== true || access.inviteId !== inviteId) {
+      return res.status(404).json({ error: 'This collaborator invite link is disabled or expired.' });
+    }
+
+    const ownerInfo = p.members?.[p.ownerId];
+    return res.json({
+      projectTitle: p.title,
+      description: p.description || '',
+      subjectName: p.subjectName,
+      scope: p.scope,
+      ownerName: ownerInfo?.name || 'The biography owner',
+      memberCount: getNormalizedMemberIds(p).length,
+    });
+  } catch (err) {
+    console.error('Error loading invite preview:', err);
+    return res.status(500).json({ error: 'Unable to load invitation details.' });
+  }
+});
+
+// Accept an invite link and join project as a Contributor (verified against private/access)
+app.post('/api/invites/:inviteId/join', requireAuth, async (req, res) => {
+  const inviteId = safeString(req.params.inviteId, 64);
+  const relationship = safeString(req.body?.relationship, 80, 'Contributor') || 'Contributor';
+  const displayName = safeString(req.body?.name, 120, req.userName || 'Contributor') || 'Contributor';
+  const sepIndex = inviteId.lastIndexOf('_');
+  if (!inviteId || sepIndex <= 0 || inviteId.length < 16) {
+    return res.status(404).json({ error: 'This collaborator invite link is invalid.' });
+  }
+  const projectId = inviteId.slice(0, sepIndex);
+
+  try {
+    const ref = adminDb.collection('projects').doc(projectId);
+    const [snap, accessSnap] = await Promise.all([ref.get(), privateAccessRef(projectId).get()]);
+    if (!snap.exists || !accessSnap.exists) {
+      return res.status(404).json({ error: 'This biography project no longer exists.' });
+    }
+    const p = snap.data();
+    const access = accessSnap.data();
+    if (!p || !access || access.invitesEnabled !== true || access.inviteId !== inviteId) {
+      return res.status(403).json({ error: 'This collaborator invite link is no longer active.' });
+    }
+
+    if (p.ownerId === req.uid) {
+      return res.json({ projectId, role: 'owner', alreadyMember: true });
+    }
+
+    const existingMemberIds = getNormalizedMemberIds(p);
+    const alreadyMember = existingMemberIds.includes(req.uid);
+
+    if (!alreadyMember && existingMemberIds.length >= MAX_PROJECT_MEMBERS) {
+      return res.status(400).json({ error: 'This biography has reached its contributor limit.' });
+    }
+
+    const nextMemberIds = alreadyMember
+      ? existingMemberIds
+      : [...existingMemberIds, req.uid];
+
+    const ts = nowIso();
+    const existingMembers = p.members && typeof p.members === 'object' ? { ...p.members } : {};
+    existingMembers[req.uid] = {
+      name: displayName,
+      role: 'contributor',
+      relationship,
+      joinedAt: existingMembers[req.uid]?.joinedAt || ts,
+    };
+
+    await ref.update({
+      memberIds: nextMemberIds,
+      members: existingMembers,
+      updatedAt: ts,
+    });
+
+    await syncMemberIdsToProjectChildren(projectId, nextMemberIds);
+
+    return res.json({ projectId, role: 'contributor', alreadyMember });
+  } catch (err) {
+    console.error('Error joining project via invite:', err);
+    return res.status(500).json({ error: 'Could not join this biography right now.' });
+  }
+});
+
+// Remove a collaborator (Owner can remove any collaborator & auto-rotates inviteId; collaborator can leave)
+app.delete('/api/projects/:projectId/members/:memberUid', requireAuth, async (req, res) => {
+  const projectId = safeString(req.params.projectId, 128);
+  const memberUid = safeString(req.params.memberUid, 128);
+  if (!projectId || !memberUid) {
+    return res.status(400).json({ error: 'projectId and memberUid are required.' });
+  }
+
+  try {
+    const ref = adminDb.collection('projects').doc(projectId);
+    const accessRef = privateAccessRef(projectId);
+    const [snap, accessSnap] = await Promise.all([ref.get(), accessRef.get()]);
+    if (!snap.exists) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    const p = snap.data();
+    if (!p) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    if (memberUid === p.ownerId) {
+      return res.status(400).json({ error: 'The project owner cannot be removed.' });
+    }
+    if (req.uid !== p.ownerId && req.uid !== memberUid) {
+      return res.status(403).json({ error: 'Only the biography owner can remove other collaborators.' });
+    }
+
+    const ts = nowIso();
+    const nextMemberIds = getNormalizedMemberIds(p).filter((id) => id !== memberUid);
+    const nextMembers = p.members && typeof p.members === 'object' ? { ...p.members } : {};
+    delete nextMembers[memberUid];
+
+    const batch = adminDb.batch();
+    batch.update(ref, {
+      memberIds: nextMemberIds,
+      members: nextMembers,
+      updatedAt: ts,
+    });
+
+    // When owner removes a contributor, rotate inviteId so the old invite link cannot re-admit them
+    if (req.uid === p.ownerId && accessSnap.exists) {
+      const access = accessSnap.data();
+      if (access && access.invitesEnabled) {
+        batch.update(accessRef, {
+          inviteId: `${projectId}_${crypto.randomBytes(12).toString('hex')}`,
+          updatedAt: ts,
+        });
+      }
+    }
+    await batch.commit();
+
+    await syncMemberIdsToProjectChildren(projectId, nextMemberIds);
+
+    return res.json({ ok: true, memberIds: nextMemberIds });
+  } catch (err) {
+    console.error('Error removing collaborator:', err);
+    return res.status(500).json({ error: 'Could not remove collaborator.' });
+  }
+});
+
+// 1. Ask the next AI interview question (Owner OR invited Contributor)
 app.post('/api/ai/next-question', requireAuth, async (req, res) => {
   const projectId = safeString(req.body?.projectId, 128);
   const focusIdeaId = safeString(req.body?.focusIdeaId, 128);
@@ -444,7 +870,7 @@ app.post('/api/ai/next-question', requireAuth, async (req, res) => {
   }
 
   try {
-    const ctx = await loadProjectContext(projectId, req.uid);
+    const ctx = await loadProjectContext(projectId, req.uid, { requireOwner: false });
     const ts = nowIso();
 
     if (skipTurnId) {
@@ -458,13 +884,11 @@ app.post('/api/ai/next-question', requireAuth, async (req, res) => {
       }
     }
 
-    // If there is already a pending question and caller isn't redirecting focus or skipping, reuse it
     const existingPending = ctx.interviews.find((t) => t.status === 'pending');
     if (existingPending && !focusIdeaId && !focusCommentId && !skipTurnId) {
       return res.json({ turn: existingPending });
     }
 
-    // If redirecting focus while a pending question exists, mark the old pending question skipped
     if (existingPending && (focusIdeaId || focusCommentId)) {
       await adminDb.collection('interviews').doc(existingPending.id).update({
         status: 'skipped',
@@ -479,15 +903,20 @@ app.post('/api/ai/next-question', requireAuth, async (req, res) => {
       ? ctx.comments.find((c) => c.id === focusCommentId)
       : null;
 
-    const systemInstruction = `You are a warm, perceptive, world-class biographical interviewer helping an author craft a life story.
-Ask ONE clear, evocative, open-ended question at a time. Never ask multiple stacked questions in one turn.
-Balance two roles across the interview:
-1. "detail": Draw out vivid memories, scenes, sensory details, turning points, motivations, and important people.
-2. "clarify": Gently verify dates, chronology, relationships, or assumptions in what has already been written.
-3. "idea_followup": Explore an item from the author's Idea Bank.
-4. "review_followup": Clarify an open review or outline comment left by the author.
+    const callerMember = ctx.project.members?.[req.uid];
+    const callerDesc = callerMember
+      ? `${callerMember.name} (${callerMember.role === 'owner' ? 'Biography Owner' : callerMember.relationship || 'Contributor'})`
+      : req.userName;
 
-Never repeat a question that was already asked or skipped. Keep questions concise (1-3 sentences), warm, and tailored to the biography's scope and subject.
+    const systemInstruction = `You are a warm, perceptive, world-class biographical interviewer helping an author and invited family/friends craft a life story.
+Ask ONE clear, evocative, open-ended question at a time. Never ask multiple stacked questions in one turn.
+Balance four roles across the interview:
+1. "detail": Draw out vivid memories, scenes, sensory details, turning points, motivations, and important people.
+2. "clarify": Gently verify dates, chronology, relationships, assumptions, or differing recollections between contributors.
+3. "idea_followup": Explore an item from the Idea Bank.
+4. "review_followup": Clarify an open review or outline comment.
+
+Never repeat a question that was already asked or skipped. Keep questions concise (1-3 sentences), warm, and tailored to the biography's scope, subject, and who is currently answering (${callerDesc}).
 
 Return JSON with this exact shape:
 {
@@ -498,11 +927,11 @@ Return JSON with this exact shape:
 }`;
 
     const summary = summarizeContextForPrompt(ctx);
-    let directive = 'Choose the most natural, engaging next interview question based on the story so far, timeline gaps, queued ideas, or open review comments.';
+    let directive = `Choose the most natural, engaging next interview question for ${callerDesc} based on the story so far, timeline gaps, queued ideas, or open review comments.`;
     if (focusIdea) {
-      directive = `The author explicitly asked to explore this Idea Bank item next: ${JSON.stringify(focusIdea)}. Ask an engaging "idea_followup" question about it and set relatedIdeaId to "${focusIdea.id}".`;
+      directive = `${callerDesc} explicitly asked to explore this Idea Bank item next: ${JSON.stringify(focusIdea)}. Ask an engaging "idea_followup" question about it and set relatedIdeaId to "${focusIdea.id}".`;
     } else if (focusComment) {
-      directive = `The author explicitly asked to clarify this Review/Outline comment in interview mode: ${JSON.stringify(focusComment)}. Ask a helpful "review_followup" question to get the details needed to resolve it, and set relatedCommentId to "${focusComment.id}".`;
+      directive = `${callerDesc} explicitly asked to clarify this Review/Outline comment in interview mode: ${JSON.stringify(focusComment)}. Ask a helpful "review_followup" question to get the details needed to resolve it, and set relatedCommentId to "${focusComment.id}".`;
     } else if (ctx.interviews.length === 0) {
       directive = `This is the very first question of the biography interview. Welcome the subject's story warmly and ask a grounded, inspiring opening question suited to the chosen scope (${summary.project.scope}).`;
     }
@@ -534,7 +963,8 @@ Return JSON with this exact shape:
       ctx.interviews.reduce((max, t) => Math.max(max, t.order ?? 0), 0) + 1;
 
     const newTurnData = {
-      ownerId: req.uid,
+      ownerId: ctx.project.ownerId,
+      memberIds: ctx.memberIds,
       projectId,
       question: safeString(
         aiResult.question,
@@ -543,6 +973,9 @@ Return JSON with this exact shape:
       ),
       questionType,
       answer: '',
+      answeredByUid: '',
+      answeredByName: '',
+      answeredByRelationship: '',
       status: 'pending',
       relatedIdeaId,
       relatedCommentId,
@@ -573,7 +1006,7 @@ Return JSON with this exact shape:
   }
 });
 
-// 2. Draft/update story sections + sync outline from answered interview turns
+// 2. Draft/update story sections + sync outline from answered interview turns (Owner-only)
 app.post('/api/ai/generate-story', requireAuth, async (req, res) => {
   const projectId = safeString(req.body?.projectId, 128);
   if (!projectId) {
@@ -581,7 +1014,7 @@ app.post('/api/ai/generate-story', requireAuth, async (req, res) => {
   }
 
   try {
-    const ctx = await loadProjectContext(projectId, req.uid);
+    const ctx = await loadProjectContext(projectId, req.uid, { requireOwner: true });
     const pendingTurns = ctx.interviews.filter(
       (t) => t.status === 'answered' && t.answer && t.answer.trim().length > 0
     );
@@ -592,11 +1025,12 @@ app.post('/api/ai/generate-story', requireAuth, async (req, res) => {
         .json({ error: 'Answer at least one interview question before updating the story.' });
     }
 
-    const systemInstruction = `You are a master biographer collaborating with an author.
-Your job is to weave the author's newly answered interview questions into rich, publication-quality biography prose AND keep the visual Outline timeline 100% internally consistent with the full story.
+    const systemInstruction = `You are a master biographer collaborating with an author and their invited family/friends.
+Your job is to weave newly answered interview questions into rich, publication-quality biography prose AND keep the visual Outline timeline 100% internally consistent with the full story.
 
 CRITICAL RULES:
-1. NEVER invent major life facts not supported by the project description or interview answers. Stay deeply faithful to the author's voice, perspective (${povLabel(ctx.project.pov, ctx.project.subjectName)}), and tone (${toneLabel(ctx.project.tone)}).
+1. NEVER invent major life facts not supported by the project description or interview answers. Stay deeply faithful to the biography's perspective (${povLabel(ctx.project.pov, ctx.project.subjectName)}) and tone (${toneLabel(ctx.project.tone)}).
+   Notice who answered each interview question (answeredBy). When family or friends share recollections, integrate them naturally and respectfully—and if two contributors remember a date or detail differently, note the discrepancy thoughtfully rather than silently guessing.
 2. ABSOLUTE PROTECTION FOR MANUALLY WRITTEN SECTIONS: Any existing section where "authorType" is "user" (protectedFromDirectAiEdit: true) MUST NOT be modified or overwritten. Do NOT include any "user" section ID in "sectionUpdates".
    Instead, if you notice a factual inconsistency between a "user" section and the new interview answers, or a prose suggestion that could help, add an entry in "aiCommentsOnUserSections".
 3. You may either create 1-2 new AI sections (in "newSections") and/or refine existing "ai" sections (in "sectionUpdates") so the narrative flows naturally in chronological or thematic order.
@@ -657,6 +1091,9 @@ Return JSON with this exact schema:
           id: t.id,
           question: t.question,
           answer: t.answer,
+          answeredBy: t.answeredByName
+            ? `${t.answeredByName}${t.answeredByRelationship ? ` (${t.answeredByRelationship})` : ''}`
+            : 'Author',
           relatedIdeaId: t.relatedIdeaId,
           relatedCommentId: t.relatedCommentId,
         })),
@@ -673,17 +1110,18 @@ Return JSON with this exact schema:
 
     const writeBatch = adminDb.batch();
 
-    // 1. Update existing AI-authored sections ONLY (hard server-side guard against editing user sections)
     if (Array.isArray(aiResult.sectionUpdates)) {
       for (const upd of aiResult.sectionUpdates) {
         const existing = existingMap.get(upd.id);
         if (!existing) continue;
         if (existing.authorType === 'user') {
-          // Hard protection: never overwrite user-authored text; emit an AI comment instead
           const commentRef = adminDb.collection('comments').doc();
           writeBatch.set(commentRef, {
-            ownerId: req.uid,
+            ownerId: ctx.project.ownerId,
+            memberIds: ctx.memberIds,
             projectId,
+            createdByUid: '',
+            createdByName: 'AI Editor',
             targetType: 'section',
             targetId: existing.id,
             author: 'ai',
@@ -705,6 +1143,7 @@ Return JSON with this exact schema:
           timeLabel: safeString(upd.timeLabel, 120, existing.timeLabel),
           order: typeof upd.order === 'number' ? upd.order : existing.order,
           content: nextContent,
+          memberIds: ctx.memberIds,
           sourceBatchId: batchId,
           updatedAt: ts,
         });
@@ -712,7 +1151,6 @@ Return JSON with this exact schema:
       }
     }
 
-    // 2. Create new AI sections
     let maxOrder = ctx.sections.reduce((m, s) => Math.max(m, s.order ?? 0), 0);
     if (Array.isArray(aiResult.newSections)) {
       for (const sec of aiResult.newSections.slice(0, 4)) {
@@ -723,7 +1161,8 @@ Return JSON with this exact schema:
         maxOrder += 10;
         const order = typeof sec.order === 'number' ? sec.order : maxOrder;
         writeBatch.set(ref, {
-          ownerId: req.uid,
+          ownerId: ctx.project.ownerId,
+          memberIds: ctx.memberIds,
           projectId,
           title,
           content,
@@ -741,7 +1180,6 @@ Return JSON with this exact schema:
       }
     }
 
-    // 3. Add AI comments on manually written sections
     if (Array.isArray(aiResult.aiCommentsOnUserSections)) {
       for (const note of aiResult.aiCommentsOnUserSections.slice(0, 8)) {
         const target = existingMap.get(note.sectionId);
@@ -750,8 +1188,11 @@ Return JSON with this exact schema:
         if (!body) continue;
         const ref = adminDb.collection('comments').doc();
         writeBatch.set(ref, {
-          ownerId: req.uid,
+          ownerId: ctx.project.ownerId,
+          memberIds: ctx.memberIds,
           projectId,
+          createdByUid: '',
+          createdByName: 'AI Editor',
           targetType: 'section',
           targetId: target.id,
           author: 'ai',
@@ -767,7 +1208,6 @@ Return JSON with this exact schema:
       }
     }
 
-    // 4. Mark incorporated interview turns
     const coveredIdeaSet = new Set(
       Array.isArray(aiResult.coveredIdeaIds) ? aiResult.coveredIdeaIds : []
     );
@@ -782,7 +1222,6 @@ Return JSON with this exact schema:
       if (turn.relatedCommentId) resolvedCommentSet.add(turn.relatedCommentId);
     }
 
-    // 5. Mark covered ideas
     for (const ideaId of coveredIdeaSet) {
       if (ctx.ideas.some((i) => i.id === ideaId)) {
         writeBatch.update(adminDb.collection('ideas').doc(ideaId), {
@@ -792,7 +1231,6 @@ Return JSON with this exact schema:
       }
     }
 
-    // 6. Mark review comments clarified via interview as resolved
     for (const commentId of resolvedCommentSet) {
       const c = ctx.comments.find((item) => item.id === commentId);
       if (c && c.status === 'open') {
@@ -804,7 +1242,6 @@ Return JSON with this exact schema:
       }
     }
 
-    // 7. Update project metadata
     writeBatch.update(adminDb.collection('projects').doc(projectId), {
       pendingAnswersCount: 0,
       recentSectionIds: touchedSectionIds.slice(0, 20),
@@ -813,7 +1250,6 @@ Return JSON with this exact schema:
 
     await writeBatch.commit();
 
-    // 8. Sync Outline Items to match all current sections
     const validSectionIds = new Set([
       ...ctx.sections.map((s) => s.id),
       ...touchedSectionIds,
@@ -828,7 +1264,13 @@ Return JSON with this exact schema:
       : null;
 
     if (normalizedOutline && normalizedOutline.length > 0) {
-      await replaceOutlineItems(req.uid, projectId, normalizedOutline, validSectionIds);
+      await replaceOutlineItems(
+        ctx.project.ownerId,
+        ctx.memberIds,
+        projectId,
+        normalizedOutline,
+        validSectionIds
+      );
     }
 
     return res.json({
@@ -848,7 +1290,7 @@ Return JSON with this exact schema:
   }
 });
 
-// 3. AI Editorial Review of manually written sections (NEVER edits them; only adds comments)
+// 3. AI Editorial Review of manually written sections (Owner-only; NEVER edits them)
 app.post('/api/ai/editorial-review', requireAuth, async (req, res) => {
   const projectId = safeString(req.body?.projectId, 128);
   const targetSectionId = safeString(req.body?.sectionId, 128);
@@ -857,7 +1299,7 @@ app.post('/api/ai/editorial-review', requireAuth, async (req, res) => {
   }
 
   try {
-    const ctx = await loadProjectContext(projectId, req.uid);
+    const ctx = await loadProjectContext(projectId, req.uid, { requireOwner: true });
     const userSections = ctx.sections.filter(
       (s) =>
         s.authorType === 'user' &&
@@ -919,8 +1361,11 @@ Return JSON:
         if (!body) continue;
         const ref = adminDb.collection('comments').doc();
         batch.set(ref, {
-          ownerId: req.uid,
+          ownerId: ctx.project.ownerId,
+          memberIds: ctx.memberIds,
           projectId,
+          createdByUid: '',
+          createdByName: 'AI Editor',
           targetType: 'section',
           targetId: item.sectionId,
           author: 'ai',
@@ -941,7 +1386,6 @@ Return JSON:
       await batch.commit();
     }
 
-    // Also keep Outline synced in case the user manually wrote new people/events/periods
     const outlineSync = await callGeminiJSON(
       `Extract an up-to-date, chronologically ordered timeline outline from the full biography story below. Return JSON: { "outlineItems": [ { "kind": "period" | "event" | "person", "title": "string", "summary": "string", "dateLabel": "string", "sortOrder": 10, "people": ["string"], "relatedSectionIds": ["sectionId"] } ] }`,
       JSON.stringify({
@@ -951,7 +1395,8 @@ Return JSON:
     );
     if (Array.isArray(outlineSync.outlineItems) && outlineSync.outlineItems.length > 0) {
       await replaceOutlineItems(
-        req.uid,
+        ctx.project.ownerId,
+        ctx.memberIds,
         projectId,
         outlineSync.outlineItems,
         new Set(ctx.sections.map((s) => s.id))
@@ -973,7 +1418,7 @@ Return JSON:
   }
 });
 
-// 4. Opt-in "Rewrite with AI" for a manually written section (returns a preview for user approval)
+// 4. Opt-in "Rewrite with AI" for a manually written section (Owner-only)
 app.post('/api/ai/rewrite-section', requireAuth, async (req, res) => {
   const projectId = safeString(req.body?.projectId, 128);
   const sectionId = safeString(req.body?.sectionId, 128);
@@ -984,7 +1429,7 @@ app.post('/api/ai/rewrite-section', requireAuth, async (req, res) => {
   }
 
   try {
-    const ctx = await loadProjectContext(projectId, req.uid);
+    const ctx = await loadProjectContext(projectId, req.uid, { requireOwner: true });
     const target = ctx.sections.find((s) => s.id === sectionId);
     if (!target) {
       return res.status(404).json({ error: 'Section not found.' });
@@ -1018,6 +1463,7 @@ Return JSON:
           },
           openCommentsOnSection: sectionComments.map((c) => ({
             author: c.author,
+            createdByName: c.createdByName || '',
             category: c.category,
             excerpt: c.excerpt,
             body: c.body,
@@ -1051,7 +1497,7 @@ Return JSON:
   }
 });
 
-// 5. Apply open Review & Outline comments with AI (respects user-written section protection)
+// 5. Apply open Review & Outline comments with AI (Owner-only; respects user-written section protection)
 app.post('/api/ai/apply-review-comments', requireAuth, async (req, res) => {
   const projectId = safeString(req.body?.projectId, 128);
   const specificIds = Array.isArray(req.body?.commentIds)
@@ -1063,7 +1509,7 @@ app.post('/api/ai/apply-review-comments', requireAuth, async (req, res) => {
   }
 
   try {
-    const ctx = await loadProjectContext(projectId, req.uid);
+    const ctx = await loadProjectContext(projectId, req.uid, { requireOwner: true });
     const openComments = ctx.comments.filter(
       (c) =>
         c.author === 'user' &&
@@ -1075,7 +1521,7 @@ app.post('/api/ai/apply-review-comments', requireAuth, async (req, res) => {
       return res.status(400).json({ error: 'There are no open review comments to apply.' });
     }
 
-    const systemInstruction = `You are a master biographer revising a biography and its visual timeline based on the author's Review Mode & Outline View comments.
+    const systemInstruction = `You are a master biographer revising a biography and its visual timeline based on Review Mode & Outline View comments from the author and invited contributors.
 
 CRITICAL RULES:
 1. Comments may target Story sections ("section") OR Outline items ("outline_item" / "outline_general") with categories like inaccurate, unclear, style, add, remove, or edit.
@@ -1155,7 +1601,6 @@ Return JSON:
 
     const writeBatch = adminDb.batch();
 
-    // 1. Apply updates to AI sections only
     if (Array.isArray(aiResult.sectionUpdates)) {
       for (const upd of aiResult.sectionUpdates) {
         const existing = existingMap.get(upd.id);
@@ -1167,6 +1612,7 @@ Return JSON:
           timeLabel: safeString(upd.timeLabel, 120, existing.timeLabel),
           order: typeof upd.order === 'number' ? upd.order : existing.order,
           content,
+          memberIds: ctx.memberIds,
           sourceBatchId: batchId,
           updatedAt: ts,
         });
@@ -1174,7 +1620,6 @@ Return JSON:
       }
     }
 
-    // 2. Delete AI sections if requested (never user sections)
     if (Array.isArray(aiResult.deleteSectionIds)) {
       for (const secId of aiResult.deleteSectionIds) {
         const existing = existingMap.get(secId);
@@ -1184,7 +1629,6 @@ Return JSON:
       }
     }
 
-    // 3. Create new AI sections if requested
     let maxOrder = ctx.sections.reduce((m, s) => Math.max(m, s.order ?? 0), 0);
     if (Array.isArray(aiResult.newSections)) {
       for (const sec of aiResult.newSections.slice(0, 3)) {
@@ -1194,7 +1638,8 @@ Return JSON:
         const ref = adminDb.collection('sections').doc();
         maxOrder += 10;
         writeBatch.set(ref, {
-          ownerId: req.uid,
+          ownerId: ctx.project.ownerId,
+          memberIds: ctx.memberIds,
           projectId,
           title,
           content,
@@ -1210,15 +1655,17 @@ Return JSON:
       }
     }
 
-    // 4. Create AI proposals for protected user-written sections
     if (Array.isArray(aiResult.proposalsForUserSections)) {
       for (const prop of aiResult.proposalsForUserSections.slice(0, 8)) {
         const existing = existingMap.get(prop.sectionId);
         if (!existing || existing.authorType !== 'user') continue;
         const ref = adminDb.collection('comments').doc();
         writeBatch.set(ref, {
-          ownerId: req.uid,
+          ownerId: ctx.project.ownerId,
+          memberIds: ctx.memberIds,
           projectId,
+          createdByUid: '',
+          createdByName: 'AI Editor',
           targetType: 'section',
           targetId: existing.id,
           author: 'ai',
@@ -1227,7 +1674,7 @@ Return JSON:
           body: safeString(
             prop.body,
             2000,
-            'Suggested update for your protected section based on your review note.'
+            'Suggested update for your protected section based on a review note.'
           ),
           suggestedText: safeString(prop.suggestedText, 4000),
           status: 'open',
@@ -1238,7 +1685,6 @@ Return JSON:
       }
     }
 
-    // 5. Mark resolved comments
     const openCommentIdSet = new Set(openComments.map((c) => c.id));
     const needsInterviewSet = new Set(
       Array.isArray(aiResult.needsInterviewCommentIds)
@@ -1259,7 +1705,6 @@ Return JSON:
       }
     }
 
-    // 6. Update project recentSectionIds if sections changed
     const projectUpdate = { updatedAt: ts };
     if (touchedSectionIds.length > 0) {
       projectUpdate.recentSectionIds = touchedSectionIds.slice(0, 20);
@@ -1268,7 +1713,6 @@ Return JSON:
 
     await writeBatch.commit();
 
-    // 7. Sync outline items
     const remainingSectionIds = new Set([
       ...ctx.sections.filter((s) => !deletedIds.has(s.id)).map((s) => s.id),
       ...touchedSectionIds,
@@ -1280,7 +1724,13 @@ Return JSON:
           (key) => tempKeyToRealId.get(key) || key
         ),
       }));
-      await replaceOutlineItems(req.uid, projectId, mappedOutline, remainingSectionIds);
+      await replaceOutlineItems(
+        ctx.project.ownerId,
+        ctx.memberIds,
+        projectId,
+        mappedOutline,
+        remainingSectionIds
+      );
     }
 
     return res.json({
@@ -1292,7 +1742,7 @@ Return JSON:
       summaryOfChanges: safeString(
         aiResult.summaryOfChanges,
         500,
-        'Applied your review notes and synchronized the timeline.'
+        'Applied review notes and synchronized the timeline.'
       ),
     });
   } catch (err) {

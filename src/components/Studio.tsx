@@ -8,14 +8,15 @@ import {
   Lightbulb,
   MessageSquare,
   Share2,
+  Users,
 } from 'lucide-react';
 import type {
-  CommentCategory,
   IdeaCategory,
   IdeaItem,
   InterviewTurn,
   OutlineItem,
   Project,
+  ProjectPrivateAccess,
   RewritePreview,
   StoryComment,
   StorySection,
@@ -32,14 +33,17 @@ import {
   saveInterviewAnswer,
   saveManualSectionEdit,
   subscribeProjectData,
+  subscribeProjectPrivateAccess,
   updateCommentStatus,
 } from '../lib/firestoreService';
 import {
   applyReviewComments,
   fetchNextQuestion,
+  removeProjectMemberApi,
   requestSectionRewrite,
   triggerEditorialReview,
   triggerStoryGeneration,
+  updateProjectInvitesApi,
   updateProjectSharingApi,
 } from '../lib/api';
 import { StoryView } from './StoryView';
@@ -49,6 +53,7 @@ import { EditPanel } from './EditPanel';
 import { ReviewPanel } from './ReviewPanel';
 import { IdeaPanel } from './IdeaPanel';
 import { ShareModal } from './ShareModal';
+import { CollaboratorsModal } from './CollaboratorsModal';
 
 interface StudioProps {
   uid: string;
@@ -57,11 +62,16 @@ interface StudioProps {
 }
 
 export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary }) => {
+  const isOwner = project.ownerId === uid;
+  const memberCount = project.memberIds?.length || 1;
+
   const [viewMode, setViewMode] = useState<StoryViewMode>('story');
   const [mode, setMode] = useState<StudioMode>('interview');
   const [showRecentOnly, setShowRecentOnly] = useState(false);
   const [highlightedSectionId, setHighlightedSectionId] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [collabOpen, setCollabOpen] = useState(false);
+  const [privateAccess, setPrivateAccess] = useState<ProjectPrivateAccess | null>(null);
 
   const [sections, setSections] = useState<StorySection[]>([]);
   const [interviews, setInterviews] = useState<InterviewTurn[]>([]);
@@ -87,7 +97,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
   useEffect(() => {
     autoAskedRef.current = false;
     setLoadedInterviews(false);
-    const unsub = subscribeProjectData(uid, project.id, {
+    const unsub = subscribeProjectData(uid, project.id, isOwner, {
       onSections: setSections,
       onInterviews: (turns) => {
         setInterviews(turns);
@@ -97,10 +107,15 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
       onOutline: setOutlineItems,
       onComments: setComments,
     });
-    return () => unsub();
-  }, [uid, project.id]);
+    const unsubAccess = isOwner
+      ? subscribeProjectPrivateAccess(project.id, setPrivateAccess)
+      : () => {};
+    return () => {
+      unsub();
+      unsubAccess();
+    };
+  }, [uid, project.id, isOwner]);
 
-  // Automatically ask the opening question if a brand-new project has no pending turn yet
   useEffect(() => {
     if (!loadedInterviews || autoAskedRef.current || loadingQuestion) return;
     const hasPending = interviews.some((t) => t.status === 'pending');
@@ -134,10 +149,9 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
     const currentQueued = interviews.filter((t) => t.status === 'answered').length;
     const nextQueued = currentQueued + 1;
     try {
-      await saveInterviewAnswer(project.id, turn.id, answerText, nextQueued);
+      await saveInterviewAnswer(project, turn.id, answerText);
 
-      if (nextQueued >= 3) {
-        // After every 3 answers, write/update a section of the story + sync outline
+      if (nextQueued >= 3 && isOwner) {
         setGeneratingStory(true);
         try {
           const result = await triggerStoryGeneration(project.id);
@@ -146,9 +160,12 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
         } finally {
           setGeneratingStory(false);
         }
+      } else if (nextQueued >= 3 && !isOwner) {
+        setLastUpdateSummary(
+          'Thank you for sharing! Your answers are queued and ready for the biography owner to weave into the next chapter.'
+        );
       }
 
-      // Queue the next interview question
       await handleAskNextQuestion();
     } catch (err) {
       setStudioError(err instanceof Error ? err.message : 'Could not submit your answer.');
@@ -156,6 +173,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
   };
 
   const handleGenerateStoryNow = async () => {
+    if (!isOwner) return;
     setStudioError(null);
     setGeneratingStory(true);
     try {
@@ -169,6 +187,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
   };
 
   const handleRunEditorialReview = async () => {
+    if (!isOwner) return;
     setStudioError(null);
     setEditorialMessage(null);
     setReviewingWriting(true);
@@ -183,6 +202,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
   };
 
   const handleRequestRewrite = async (sectionId: string, instructions?: string) => {
+    if (!isOwner) return;
     setStudioError(null);
     setRewritingSectionId(sectionId);
     setViewMode('story');
@@ -199,6 +219,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
   };
 
   const handleAcceptRewrite = async (preview: RewritePreview) => {
+    if (!isOwner) return;
     setStudioError(null);
     const openAiComments = comments
       .filter(
@@ -227,6 +248,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
   };
 
   const handleApplyReviewComments = async () => {
+    if (!isOwner) return;
     setStudioError(null);
     setReviewResultMessage(null);
     setApplyingComments(true);
@@ -293,9 +315,11 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
             <span className="studio-project-title" title={project.title}>
               {project.title}
             </span>
+            {!isOwner && (
+              <span className="badge badge-indigo">Contributor</span>
+            )}
           </div>
 
-          {/* View Switcher: Story View vs Outline View */}
           <div className="segmented-control" role="tablist" aria-label="Story views">
             <button
               id="view-tab-story"
@@ -321,7 +345,6 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
             </button>
           </div>
 
-          {/* 4 Modes */}
           <div className="segmented-control" role="tablist" aria-label="Creative modes">
             <button
               id="mode-tab-interview"
@@ -347,7 +370,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
             >
               <Feather size={14} />
               Edit
-              {openAiCommentCount > 0 && (
+              {isOwner && openAiCommentCount > 0 && (
                 <span className="count-dot">{openAiCommentCount}</span>
               )}
             </button>
@@ -379,15 +402,28 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
             </button>
           </div>
 
-          <button
-            id="open-share-modal-btn"
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => setShareOpen(true)}
-          >
-            <Share2 size={14} />
-            {project.isShared ? 'Shared' : 'Share'}
-          </button>
+          {isOwner && (
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+              <button
+                id="open-collab-modal-btn"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setCollabOpen(true)}
+              >
+                <Users size={14} />
+                Collaborators{memberCount > 1 ? ` (${memberCount})` : ''}
+              </button>
+              <button
+                id="open-share-modal-btn"
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => setShareOpen(true)}
+              >
+                <Share2 size={14} />
+                {project.isShared ? 'Shared' : 'Share'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -412,6 +448,8 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
               sections={sections}
               comments={comments}
               mode={mode}
+              isOwner={isOwner}
+              currentUid={uid}
               showRecentOnly={showRecentOnly}
               onToggleRecentOnly={setShowRecentOnly}
               highlightedSectionId={highlightedSectionId}
@@ -421,7 +459,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
                 await saveManualSectionEdit(project.id, sectionId, input);
               }}
               onCreateManualSection={async (input) => {
-                await createManualSection(project.id, input);
+                await createManualSection(project, input);
               }}
               onDeleteSection={async (sectionId) => {
                 if (window.confirm('Remove this section from your biography?')) {
@@ -432,7 +470,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
               onAcceptRewrite={handleAcceptRewrite}
               onDiscardRewrite={() => setRewritePreview(null)}
               onAddComment={async ({ targetId, category, excerpt, body }) => {
-                await addUserComment(project.id, {
+                await addUserComment(project, {
                   targetType: 'section',
                   targetId,
                   category,
@@ -450,9 +488,11 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
               outlineItems={outlineItems}
               sections={sections}
               comments={comments}
+              isOwner={isOwner}
+              currentUid={uid}
               onJumpToSection={handleJumpToSection}
               onAddOutlineComment={async (input) => {
-                await addUserComment(project.id, input);
+                await addUserComment(project, input);
               }}
               onResolveComment={async (commentId, status) => {
                 await updateCommentStatus(commentId, status);
@@ -462,12 +502,12 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
           )}
         </div>
 
-        {/* Mode Companion Panel */}
         {mode === 'interview' && (
           <InterviewPanel
             project={project}
             interviews={interviews}
             ideas={ideas}
+            isOwner={isOwner}
             loadingQuestion={loadingQuestion}
             generatingStory={generatingStory}
             lastUpdateSummary={lastUpdateSummary}
@@ -490,6 +530,7 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
           <EditPanel
             sections={sections}
             comments={comments}
+            isOwner={isOwner}
             reviewingWriting={reviewingWriting}
             editorialMessage={editorialMessage}
             onRunEditorialReview={handleRunEditorialReview}
@@ -503,6 +544,8 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
             sections={sections}
             outlineItems={outlineItems}
             comments={comments}
+            isOwner={isOwner}
+            currentUid={uid}
             applyingComments={applyingComments}
             reviewResultMessage={reviewResultMessage}
             onApplyReviewComments={handleApplyReviewComments}
@@ -518,13 +561,15 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
         {mode === 'idea' && (
           <IdeaPanel
             ideas={ideas}
+            isOwner={isOwner}
+            currentUid={uid}
             onAddIdea={async (input: {
               category: IdeaCategory;
               title: string;
               timeHint: string;
               notes: string;
             }) => {
-              await addIdeaItem(project.id, input);
+              await addIdeaItem(project, input);
             }}
             onDeleteIdea={async (ideaId) => {
               await deleteIdeaItem(ideaId);
@@ -534,15 +579,33 @@ export const Studio: React.FC<StudioProps> = ({ uid, project, onBackToLibrary })
         )}
       </div>
 
-      {shareOpen && (
+      {shareOpen && isOwner && (
         <ShareModal
           project={project}
+          privateAccess={privateAccess}
           onClose={() => setShareOpen(false)}
           onToggleSharing={async (nextShared) => {
             await updateProjectSharingApi(project.id, { isShared: nextShared });
           }}
           onRegenerateLink={async () => {
             await updateProjectSharingApi(project.id, { regenerate: true });
+          }}
+        />
+      )}
+
+      {collabOpen && isOwner && (
+        <CollaboratorsModal
+          project={project}
+          privateAccess={privateAccess}
+          onClose={() => setCollabOpen(false)}
+          onToggleInvites={async (enabled) => {
+            await updateProjectInvitesApi(project.id, { invitesEnabled: enabled });
+          }}
+          onRegenerateInvite={async () => {
+            await updateProjectInvitesApi(project.id, { regenerate: true });
+          }}
+          onRemoveMember={async (memberUid) => {
+            await removeProjectMemberApi(project.id, memberUid);
           }}
         />
       )}

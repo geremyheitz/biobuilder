@@ -9,10 +9,28 @@ export type NarrativeTone =
 
 export type StudioMode = 'interview' | 'edit' | 'review' | 'idea';
 export type StoryViewMode = 'story' | 'outline';
+export type MemberRole = 'owner' | 'contributor';
+
+export interface ProjectMember {
+  name: string;
+  role: MemberRole;
+  relationship: string;
+  joinedAt: string;
+}
+
+export interface ProjectPrivateAccess {
+  isShared: boolean;
+  shareId: string;
+  invitesEnabled: boolean;
+  inviteId: string;
+  updatedAt: string;
+}
 
 export interface Project {
   id: string;
   ownerId: string;
+  memberIds?: string[];
+  members?: Record<string, ProjectMember>;
   title: string;
   description: string;
   scope: ProjectScope;
@@ -22,7 +40,6 @@ export interface Project {
   pov: NarrativePov;
   tone: NarrativeTone;
   isShared: boolean;
-  shareId: string;
   pendingAnswersCount: number;
   recentSectionIds: string[];
   createdAt: string;
@@ -32,6 +49,7 @@ export interface Project {
 export interface StorySection {
   id: string;
   ownerId: string;
+  memberIds?: string[];
   projectId: string;
   title: string;
   content: string;
@@ -49,10 +67,14 @@ export type InterviewStatus = 'pending' | 'answered' | 'skipped' | 'incorporated
 export interface InterviewTurn {
   id: string;
   ownerId: string;
+  memberIds?: string[];
   projectId: string;
   question: string;
   questionType: QuestionType;
   answer: string;
+  answeredByUid?: string;
+  answeredByName?: string;
+  answeredByRelationship?: string;
   status: InterviewStatus;
   relatedIdeaId: string;
   relatedCommentId: string;
@@ -68,7 +90,10 @@ export type IdeaStatus = 'queued' | 'exploring' | 'covered';
 export interface IdeaItem {
   id: string;
   ownerId: string;
+  memberIds?: string[];
   projectId: string;
+  createdByUid?: string;
+  createdByName?: string;
   category: IdeaCategory;
   title: string;
   notes: string;
@@ -83,6 +108,7 @@ export type OutlineKind = 'period' | 'event' | 'person';
 export interface OutlineItem {
   id: string;
   ownerId: string;
+  memberIds?: string[];
   projectId: string;
   kind: OutlineKind;
   title: string;
@@ -109,7 +135,10 @@ export type CommentCategory =
 export interface StoryComment {
   id: string;
   ownerId: string;
+  memberIds?: string[];
   projectId: string;
+  createdByUid?: string;
+  createdByName?: string;
   targetType: CommentTargetType;
   targetId: string;
   author: 'user' | 'ai';
@@ -129,6 +158,15 @@ export interface RewritePreview {
   proposedTimeLabel: string;
   proposedContent: string;
   explanation: string;
+}
+
+export interface InvitePreview {
+  projectTitle: string;
+  description: string;
+  subjectName: string;
+  scope: ProjectScope;
+  ownerName: string;
+  memberCount: number;
 }
 
 export interface SharedStoryPayload {

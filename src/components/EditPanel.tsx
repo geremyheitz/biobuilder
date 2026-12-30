@@ -1,10 +1,11 @@
 import React from 'react';
-import { CheckCircle2, Shield, Sparkles, BookOpen } from 'lucide-react';
+import { CheckCircle2, Shield, Sparkles, BookOpen, Lock } from 'lucide-react';
 import type { StoryComment, StorySection } from '../types';
 
 interface EditPanelProps {
   sections: StorySection[];
   comments: StoryComment[];
+  isOwner: boolean;
   reviewingWriting: boolean;
   editorialMessage: string | null;
   onRunEditorialReview: () => Promise<void>;
@@ -15,6 +16,7 @@ interface EditPanelProps {
 export const EditPanel: React.FC<EditPanelProps> = ({
   sections,
   comments,
+  isOwner,
   reviewingWriting,
   editorialMessage,
   onRunEditorialReview,
@@ -24,6 +26,31 @@ export const EditPanel: React.FC<EditPanelProps> = ({
   const userSections = sections.filter((s) => s.authorType === 'user');
   const aiComments = comments.filter((c) => c.author === 'ai' && c.status === 'open');
   const sectionMap = new Map(sections.map((s) => [s.id, s]));
+
+  if (!isOwner) {
+    return (
+      <aside className="studio-panel" aria-label="Edit Mode Panel">
+        <div>
+          <h2 style={{ fontSize: '1.3rem' }}>Edit Mode</h2>
+          <p className="field-hint">
+            Read-only for Contributors.
+          </p>
+        </div>
+
+        <div className="banner banner-info" style={{ flexDirection: 'column', gap: '0.45rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 600 }}>
+            <Lock size={15} />
+            <span>Direct chapter editing is owner-only</span>
+          </div>
+          <p style={{ fontSize: '0.86rem' }}>
+            You can contribute memories in <strong>Interview Mode</strong>, drop topics into
+            the <strong>Idea Bank</strong>, or leave suggestions and corrections in{' '}
+            <strong>Review Mode</strong> and <strong>Outline View</strong>.
+          </p>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <aside className="studio-panel" aria-label="Edit Mode Panel">

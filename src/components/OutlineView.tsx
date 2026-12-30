@@ -20,6 +20,8 @@ interface OutlineViewProps {
   outlineItems: OutlineItem[];
   sections: StorySection[];
   comments: StoryComment[];
+  isOwner: boolean;
+  currentUid: string;
   onJumpToSection: (sectionId: string) => void;
   onAddOutlineComment: (input: {
     targetType: 'outline_item' | 'outline_general';
@@ -44,6 +46,8 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
   outlineItems,
   sections,
   comments,
+  isOwner,
+  currentUid,
   onJumpToSection,
   onAddOutlineComment,
   onResolveComment,
@@ -173,33 +177,43 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
 
       {generalOutlineComments.length > 0 && (
         <div className="comment-stack" style={{ marginTop: 0 }}>
-          {generalOutlineComments.map((c) => (
-            <div key={c.id} className="comment-card">
-              <div className="comment-header">
-                <span className="badge badge-ochre">
-                  {OUTLINE_COMMENT_LABELS[c.category] || 'Add to Outline'}
-                </span>
-                <div style={{ display: 'flex', gap: '0.35rem' }}>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => onClarifyCommentInInterview(c.id)}
-                  >
-                    <MessageSquare size={12} /> Clarify in Interview
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => onResolveComment(c.id, 'dismissed')}
-                    title="Dismiss"
-                  >
-                    <X size={13} />
-                  </button>
+          {generalOutlineComments.map((c) => {
+            const canDismiss = isOwner || c.createdByUid === currentUid;
+            return (
+              <div key={c.id} className="comment-card">
+                <div className="comment-header">
+                  <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="badge badge-ochre">
+                      {OUTLINE_COMMENT_LABELS[c.category] || 'Add to Outline'}
+                    </span>
+                    {c.createdByName && (
+                      <span className="field-hint">by {c.createdByName}</span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.35rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => onClarifyCommentInInterview(c.id)}
+                    >
+                      <MessageSquare size={12} /> Clarify in Interview
+                    </button>
+                    {canDismiss && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => onResolveComment(c.id, 'dismissed')}
+                        title="Dismiss"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
+                <p>{c.body}</p>
               </div>
-              <p>{c.body}</p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -320,23 +334,33 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
                         </form>
                       )}
 
-                      {itemComments.map((c) => (
-                        <div key={c.id} className="comment-card" style={{ marginTop: '0.35rem' }}>
-                          <div className="comment-header">
-                            <span className="badge badge-ochre">
-                              {OUTLINE_COMMENT_LABELS[c.category] || c.category}
-                            </span>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              onClick={() => onResolveComment(c.id, 'dismissed')}
-                            >
-                              <X size={12} />
-                            </button>
+                      {itemComments.map((c) => {
+                        const canDismiss = isOwner || c.createdByUid === currentUid;
+                        return (
+                          <div key={c.id} className="comment-card" style={{ marginTop: '0.35rem' }}>
+                            <div className="comment-header">
+                              <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                <span className="badge badge-ochre">
+                                  {OUTLINE_COMMENT_LABELS[c.category] || c.category}
+                                </span>
+                                {c.createdByName && (
+                                  <span className="field-hint">by {c.createdByName}</span>
+                                )}
+                              </div>
+                              {canDismiss && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => onResolveComment(c.id, 'dismissed')}
+                                >
+                                  <X size={12} />
+                                </button>
+                              )}
+                            </div>
+                            <p>{c.body}</p>
                           </div>
-                          <p>{c.body}</p>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })}
@@ -493,33 +517,43 @@ export const OutlineView: React.FC<OutlineViewProps> = ({
 
                     {itemComments.length > 0 && (
                       <div className="comment-stack" style={{ marginTop: '0.5rem' }}>
-                        {itemComments.map((c) => (
-                          <div key={c.id} className="comment-card">
-                            <div className="comment-header">
-                              <span className="badge badge-ochre">
-                                {OUTLINE_COMMENT_LABELS[c.category] || c.category}
-                              </span>
-                              <div style={{ display: 'flex', gap: '0.35rem' }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  onClick={() => onClarifyCommentInInterview(c.id)}
-                                >
-                                  <MessageSquare size={12} /> Clarify in Interview
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  onClick={() => onResolveComment(c.id, 'dismissed')}
-                                  title="Dismiss"
-                                >
-                                  <X size={13} />
-                                </button>
+                        {itemComments.map((c) => {
+                          const canDismiss = isOwner || c.createdByUid === currentUid;
+                          return (
+                            <div key={c.id} className="comment-card">
+                              <div className="comment-header">
+                                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                  <span className="badge badge-ochre">
+                                    {OUTLINE_COMMENT_LABELS[c.category] || c.category}
+                                  </span>
+                                  {c.createdByName && (
+                                    <span className="field-hint">by {c.createdByName}</span>
+                                  )}
+                                </div>
+                                <div style={{ display: 'flex', gap: '0.35rem' }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => onClarifyCommentInInterview(c.id)}
+                                  >
+                                    <MessageSquare size={12} /> Clarify in Interview
+                                  </button>
+                                  {canDismiss && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => onResolveComment(c.id, 'dismissed')}
+                                      title="Dismiss"
+                                    >
+                                      <X size={13} />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
+                              <p>{c.body}</p>
                             </div>
-                            <p>{c.body}</p>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     )}
                   </article>

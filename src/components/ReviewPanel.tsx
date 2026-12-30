@@ -14,6 +14,8 @@ interface ReviewPanelProps {
   sections: StorySection[];
   outlineItems: OutlineItem[];
   comments: StoryComment[];
+  isOwner: boolean;
+  currentUid: string;
   applyingComments: boolean;
   reviewResultMessage: string | null;
   onApplyReviewComments: () => Promise<void>;
@@ -36,6 +38,8 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
   sections,
   outlineItems,
   comments,
+  isOwner,
+  currentUid,
   applyingComments,
   reviewResultMessage,
   onApplyReviewComments,
@@ -60,31 +64,34 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
       <div>
         <h2 style={{ fontSize: '1.3rem' }}>Review Mode</h2>
         <p className="field-hint">
-          Flag anything inaccurate, unclear, or off-tone in Story View or Outline View. Apply
-          your comments directly with AI or clarify them in Interview Mode.
+          {isOwner
+            ? 'Flag anything inaccurate, unclear, or off-tone in Story View or Outline View. Apply open flags directly with AI or clarify them in Interview Mode.'
+            : 'Leave flags or notes on any chapter in Story View or item in Outline View—the biography owner can apply them with AI or discuss them in Interview Mode.'}
         </p>
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-        <button
-          id="apply-review-comments-btn"
-          type="button"
-          className="btn btn-primary"
-          disabled={applyingComments || openComments.length === 0}
-          onClick={onApplyReviewComments}
-        >
-          {applyingComments ? (
-            <>
-              <span className="spinner" /> Applying Review Comments...
-            </>
-          ) : (
-            <>
-              <Sparkles size={15} />
-              Apply {openComments.length} Open Comment{openComments.length === 1 ? '' : 's'} with
-              AI
-            </>
-          )}
-        </button>
+        {isOwner && (
+          <button
+            id="apply-review-comments-btn"
+            type="button"
+            className="btn btn-primary"
+            disabled={applyingComments || openComments.length === 0}
+            onClick={onApplyReviewComments}
+          >
+            {applyingComments ? (
+              <>
+                <span className="spinner" /> Applying Review Comments...
+              </>
+            ) : (
+              <>
+                <Sparkles size={15} />
+                Apply {openComments.length} Open Comment{openComments.length === 1 ? '' : 's'} with
+                AI
+              </>
+            )}
+          </button>
+        )}
 
         <div className="segmented-control" style={{ alignSelf: 'flex-start' }}>
           <button
@@ -128,6 +135,7 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
             const sec = c.targetType === 'section' ? sectionMap.get(c.targetId) : null;
             const outline =
               c.targetType === 'outline_item' ? outlineMap.get(c.targetId) : null;
+            const canDismiss = isOwner || c.createdByUid === currentUid;
 
             return (
               <div
@@ -135,16 +143,19 @@ export const ReviewPanel: React.FC<ReviewPanelProps> = ({
                 className={`comment-card ${c.status !== 'open' ? 'resolved' : ''}`}
               >
                 <div className="comment-header">
-                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
                     <span className="badge badge-ochre">
                       {CATEGORY_LABELS[c.category] || c.category}
                     </span>
                     <span className="badge badge-neutral">
                       {c.targetType === 'section' ? 'Story' : 'Outline'}
                     </span>
+                    {c.createdByName && (
+                      <span className="field-hint">by {c.createdByName}</span>
+                    )}
                   </div>
 
-                  {c.status === 'open' && (
+                  {c.status === 'open' && canDismiss && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"

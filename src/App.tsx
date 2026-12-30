@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth, signInWithGoogle, signOutUser } from './lib/firebase';
 import {
@@ -7,12 +7,14 @@ import {
   subscribeUserProjects,
   type CreateProjectInput,
 } from './lib/firestoreService';
+import { backfillMyProjects, removeProjectMemberApi } from './lib/api';
 import type { Project } from './types';
 import { Header } from './components/Header';
 import { ProjectHub } from './components/ProjectHub';
 import { NewProjectWizard } from './components/NewProjectWizard';
 import { Studio } from './components/Studio';
 import { SharedStoryPage } from './components/SharedStoryPage';
+import { InviteJoinPage } from './components/InviteJoinPage';
 
 type Screen = 'hub' | 'wizard' | 'studio';
 
@@ -21,16 +23,37 @@ function getShareIdFromPath(): string | null {
   return match ? match[1] : null;
 }
 
+function getInviteIdFromPath(): string | null {
+  const match = window.location.pathname.match(/^\/invite\/([a-zA-Z0-9_-]{8,64})\/?$/);
+  return match ? match[1] : null;
+}
+
 export default function App() {
+  const [inviteId, setInviteId] = useState<string | null>(() => getInviteIdFromPath());
+  const [initialProjectId, setInitialProjectId] = useState<string | null>(null);
+
   const shareId = getShareIdFromPath();
   if (shareId) {
     return <SharedStoryPage shareId={shareId} />;
   }
 
-  return <AuthenticatedApp />;
+  if (inviteId) {
+    return (
+      <InviteJoinPage
+        inviteId={inviteId}
+        onJoined={(projectId) => {
+          window.history.replaceState({}, '', '/');
+          setInitialProjectId(projectId);
+          setInviteId(null);
+        }}
+      />
+    );
+  }
+
+  return <AuthenticatedApp initialProjectId={initialProjectId} />;
 }
 
-function AuthenticatedApp() {
+function AuthenticatedApp({ initialProjectId }: { initialProjectId: string | null }) {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -38,10 +61,19 @@ function AuthenticatedApp() {
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [loadingProjects, setLoadingProjects] = useState(false);
-  const [screen, setScreen] = useState<Screen>('hub');
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [screen, setScreen] = useState<Screen>(initialProjectId ? 'studio' : 'hub');
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(initialProjectId);
   const [creatingProject, setCreatingProject] = useState(false);
   const [wizardError, setWizardError] = useState<string | null>(null);
+
+  const backfilledUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (initialProjectId) {
+      setActiveProjectId(initialProjectId);
+      setScreen('studio');
+    }
+  }, [initialProjectId]);
 
   useEffect(() => {
     let unsubProjects: (() => void) | null = null;
@@ -57,7 +89,8 @@ function AuthenticatedApp() {
         setProjects([]);
         setLoadingProjects(false);
         setActiveProjectId(null);
-        if (screen === 'studio') setScreen('hub');
+        backfilledUidRef.current = null;
+        setScreen((prev) => (prev === 'studio' ? 'hub' : prev));
         return;
       }
 
@@ -66,6 +99,14 @@ function AuthenticatedApp() {
         setProjects(items);
         setLoadingProjects(false);
       });
+
+      // Automatically port any legacy single-author projects in place (non-destructive, idempotent)
+      if (backfilledUidRef.current !== nextUser.uid) {
+        backfilledUidRef.current = nextUser.uid;
+        backfillMyProjects().catch((err) => {
+          console.warn('Background project migration note:', err);
+        });
+      }
     });
 
     return () => {
@@ -130,6 +171,22 @@ function AuthenticatedApp() {
     }
   };
 
+  const handleLeaveProject = async (project: Project) => {
+    if (!user) return;
+    if (
+      !window.confirm(
+        `Leave "${project.title}"? You will no longer have contributor access unless re-invited.`
+      )
+    ) {
+      return;
+    }
+    await removeProjectMemberApi(project.id, user.uid);
+    if (activeProjectId === project.id) {
+      setActiveProjectId(null);
+      setScreen('hub');
+    }
+  };
+
   const activeProject = projects.find((p) => p.id === activeProjectId) || null;
 
   return (
@@ -181,6 +238,7 @@ function AuthenticatedApp() {
             setScreen('studio');
           }}
           onDeleteProject={handleDeleteProject}
+          onLeaveProject={handleLeaveProject}
           onSignIn={handleSignIn}
         />
       )}

@@ -4,6 +4,8 @@ import type { IdeaCategory, IdeaItem } from '../types';
 
 interface IdeaPanelProps {
   ideas: IdeaItem[];
+  isOwner: boolean;
+  currentUid: string;
   onAddIdea: (input: {
     category: IdeaCategory;
     title: string;
@@ -22,6 +24,8 @@ const CATEGORY_META: Record<IdeaCategory, { label: string; badgeClass: string }>
 
 export const IdeaPanel: React.FC<IdeaPanelProps> = ({
   ideas,
+  isOwner,
+  currentUid,
   onAddIdea,
   onDeleteIdea,
   onExploreIdeaInInterview,
@@ -165,61 +169,71 @@ export const IdeaPanel: React.FC<IdeaPanelProps> = ({
         </div>
       ) : (
         <div className="idea-list">
-          {filteredIdeas.map((idea) => (
-            <div key={idea.id} className="idea-card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
-                <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <span className={`badge ${CATEGORY_META[idea.category].badgeClass}`}>
-                    {CATEGORY_META[idea.category].label}
-                  </span>
-                  <span
-                    className={`badge ${
-                      idea.status === 'covered'
-                        ? 'badge-sage'
+          {filteredIdeas.map((idea) => {
+            const canDelete = isOwner || idea.createdByUid === currentUid;
+            return (
+              <div key={idea.id} className="idea-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem' }}>
+                  <div style={{ display: 'flex', gap: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className={`badge ${CATEGORY_META[idea.category].badgeClass}`}>
+                      {CATEGORY_META[idea.category].label}
+                    </span>
+                    <span
+                      className={`badge ${
+                        idea.status === 'covered'
+                          ? 'badge-sage'
+                          : idea.status === 'exploring'
+                          ? 'badge-ochre'
+                          : 'badge-neutral'
+                      }`}
+                    >
+                      {idea.status === 'covered'
+                        ? 'Covered'
                         : idea.status === 'exploring'
-                        ? 'badge-ochre'
-                        : 'badge-neutral'
-                    }`}
-                  >
-                    {idea.status === 'covered'
-                      ? 'Covered'
-                      : idea.status === 'exploring'
-                      ? 'In Interview'
-                      : 'Queued'}
-                  </span>
-                  {idea.timeHint && <span className="field-hint">{idea.timeHint}</span>}
+                        ? 'In Interview'
+                        : 'Queued'}
+                    </span>
+                    {idea.timeHint && <span className="field-hint">{idea.timeHint}</span>}
+                  </div>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="btn btn-danger-ghost btn-sm"
+                      onClick={() => onDeleteIdea(idea.id)}
+                      title="Remove idea"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-danger-ghost btn-sm"
-                  onClick={() => onDeleteIdea(idea.id)}
-                  title="Remove idea"
-                >
-                  <Trash2 size={13} />
-                </button>
+
+                <strong style={{ fontFamily: 'var(--font-serif)', fontSize: '1.05rem' }}>
+                  {idea.title}
+                </strong>
+                {idea.notes && (
+                  <p style={{ fontSize: '0.85rem', color: 'var(--ink-secondary)' }}>
+                    {idea.notes}
+                  </p>
+                )}
+                {idea.createdByName && (
+                  <span className="field-hint" style={{ fontSize: '0.75rem' }}>
+                    Suggested by <strong>{idea.createdByName}</strong>
+                  </span>
+                )}
+
+                {idea.status !== 'covered' && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    style={{ alignSelf: 'flex-start', marginTop: '0.2rem' }}
+                    onClick={() => onExploreIdeaInInterview(idea.id)}
+                  >
+                    <MessageSquare size={12} /> Ask About This Now
+                  </button>
+                )}
               </div>
-
-              <strong style={{ fontFamily: 'var(--font-serif)', fontSize: '1.05rem' }}>
-                {idea.title}
-              </strong>
-              {idea.notes && (
-                <p style={{ fontSize: '0.85rem', color: 'var(--ink-secondary)' }}>
-                  {idea.notes}
-                </p>
-              )}
-
-              {idea.status !== 'covered' && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{ alignSelf: 'flex-start', marginTop: '0.2rem' }}
-                  onClick={() => onExploreIdeaInInterview(idea.id)}
-                >
-                  <MessageSquare size={12} /> Ask About This Now
-                </button>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </aside>

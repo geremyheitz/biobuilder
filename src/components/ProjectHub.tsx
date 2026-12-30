@@ -11,6 +11,8 @@ import {
   Trash2,
   ArrowRight,
   Flag,
+  Users,
+  LogOut,
 } from 'lucide-react';
 import type { Project } from '../types';
 
@@ -21,6 +23,7 @@ interface ProjectHubProps {
   onStartNewProject: () => void;
   onOpenProject: (projectId: string) => void;
   onDeleteProject: (project: Project) => void;
+  onLeaveProject: (project: Project) => void;
   onSignIn: () => void;
 }
 
@@ -45,6 +48,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
   onStartNewProject,
   onOpenProject,
   onDeleteProject,
+  onLeaveProject,
   onSignIn,
 }) => {
   if (!user) {
@@ -58,9 +62,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </h1>
             <p className="hero-lead">
               Build a biography of your whole life, a defining chapter, or a single
-              unforgettable moment—about yourself or someone you love. Answer thoughtful
-              interview questions, write directly in your own voice, map events on a
-              living timeline, and share a finished web edition whenever you&apos;re ready.
+              unforgettable moment—about yourself or someone you love. Invite family and
+              friends to contribute memories, answer thoughtful interview questions, write in
+              your own voice, and share a finished web edition whenever you&apos;re ready.
             </p>
             <div className="hero-actions">
               <button
@@ -111,8 +115,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
             </span>
             <h3>Interview Mode</h3>
             <p>
-              Guided questions draw out vivid memories and confirm timeline details. Every
-              three answers, a new story chapter is woven in automatically.
+              Guided questions draw out vivid memories from you and invited family members.
+              Every three answers, a new story chapter is woven in automatically.
             </p>
           </article>
 
@@ -153,14 +157,106 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
     );
   }
 
+  const ownedProjects = projects.filter((p) => p.ownerId === user.uid);
+  const sharedProjects = projects.filter((p) => p.ownerId !== user.uid);
+
+  const renderCard = (project: Project, isOwned: boolean) => {
+    const memberCount = project.memberIds?.length || 1;
+    const ownerName = project.members?.[project.ownerId]?.name;
+
+    return (
+      <article key={project.id} className="project-card">
+        <div className="project-card-top">
+          <h2>{project.title}</h2>
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {!isOwned && (
+              <span className="badge badge-indigo">
+                <Users size={12} /> Contributor
+              </span>
+            )}
+            {isOwned && memberCount > 1 && (
+              <span className="badge badge-indigo" title={`${memberCount} collaborators`}>
+                <Users size={12} /> {memberCount}
+              </span>
+            )}
+            {project.isShared && (
+              <span className="badge badge-sage" title="Shared via unlisted web link">
+                <Share2 size={12} /> Shared
+              </span>
+            )}
+          </div>
+        </div>
+
+        <p className="project-card-desc">
+          {project.description ||
+            project.scopeDescription ||
+            `A biography centered on ${project.subjectName}.`}
+        </p>
+
+        <div className="project-card-meta">
+          <span className="badge badge-accent">{SCOPE_LABELS[project.scope]}</span>
+          <span className="badge badge-neutral">About: {project.subjectName}</span>
+          {!isOwned && ownerName && (
+            <span className="badge badge-neutral">Host: {ownerName}</span>
+          )}
+          <span className="badge badge-neutral">
+            {project.pov === 'first_person' ? 'First person' : 'Third person'}
+          </span>
+          <span className="badge badge-neutral">{TONE_LABELS[project.tone]}</span>
+        </div>
+
+        <div className="project-card-footer">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => onOpenProject(project.id)}
+          >
+            Open Studio
+            <ArrowRight size={14} />
+          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <span
+              className="field-hint"
+              title={`Last updated ${new Date(project.updatedAt).toLocaleString()}`}
+            >
+              <GitBranch size={12} style={{ verticalAlign: 'middle' }} />{' '}
+              {new Date(project.updatedAt).toLocaleDateString()}
+            </span>
+            {isOwned ? (
+              <button
+                type="button"
+                className="btn btn-danger-ghost btn-sm"
+                onClick={() => onDeleteProject(project)}
+                aria-label={`Delete ${project.title}`}
+                title="Delete project"
+              >
+                <Trash2 size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onLeaveProject(project)}
+                aria-label={`Leave ${project.title}`}
+                title="Leave biography"
+              >
+                <LogOut size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <main className="hub-container">
       <div className="library-header">
         <div>
           <h1>Your Biographies</h1>
           <p>
-            Continue interviewing, writing, or refining any project—or begin a new life
-            story.
+            Continue interviewing, writing, or collaborating on a biography—or start a new
+            life story.
           </p>
         </div>
         <button
@@ -201,65 +297,34 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({
           </button>
         </div>
       ) : (
-        <div className="project-grid">
-          {projects.map((project) => (
-            <article key={project.id} className="project-card">
-              <div className="project-card-top">
-                <h2>{project.title}</h2>
-                {project.isShared && (
-                  <span className="badge badge-sage" title="Shared via unlisted web link">
-                    <Share2 size={12} /> Shared
-                  </span>
-                )}
-              </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2.25rem' }}>
+          {ownedProjects.length > 0 && (
+            <div className="project-grid">
+              {ownedProjects.map((project) => renderCard(project, true))}
+            </div>
+          )}
 
-              <p className="project-card-desc">
-                {project.description ||
-                  project.scopeDescription ||
-                  `A biography centered on ${project.subjectName}.`}
-              </p>
-
-              <div className="project-card-meta">
-                <span className="badge badge-accent">{SCOPE_LABELS[project.scope]}</span>
-                <span className="badge badge-neutral">
-                  About: {project.subjectName}
-                </span>
-                <span className="badge badge-neutral">
-                  {project.pov === 'first_person' ? 'First person' : 'Third person'}
-                </span>
-                <span className="badge badge-neutral">{TONE_LABELS[project.tone]}</span>
+          {sharedProjects.length > 0 && (
+            <section>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  marginBottom: '1rem',
+                  paddingBottom: '0.6rem',
+                  borderBottom: '1px solid var(--border-subtle)',
+                }}
+              >
+                <Users size={18} color="var(--accent)" />
+                <h2 style={{ fontSize: '1.45rem' }}>Shared With You</h2>
+                <span className="badge badge-indigo">{sharedProjects.length}</span>
               </div>
-
-              <div className="project-card-footer">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => onOpenProject(project.id)}
-                >
-                  Open Studio
-                  <ArrowRight size={14} />
-                </button>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span
-                    className="field-hint"
-                    title={`Last updated ${new Date(project.updatedAt).toLocaleString()}`}
-                  >
-                    <GitBranch size={12} style={{ verticalAlign: 'middle' }} />{' '}
-                    {new Date(project.updatedAt).toLocaleDateString()}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-danger-ghost btn-sm"
-                    onClick={() => onDeleteProject(project)}
-                    aria-label={`Delete ${project.title}`}
-                    title="Delete project"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
+              <div className="project-grid">
+                {sharedProjects.map((project) => renderCard(project, false))}
               </div>
-            </article>
-          ))}
+            </section>
+          )}
         </div>
       )}
     </main>

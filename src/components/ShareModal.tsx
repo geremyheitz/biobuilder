@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Check, Copy, ExternalLink, Globe, Lock, RefreshCw, X } from 'lucide-react';
-import type { Project } from '../types';
+import type { Project, ProjectPrivateAccess } from '../types';
 
 interface ShareModalProps {
   project: Project;
+  privateAccess: ProjectPrivateAccess | null;
   onClose: () => void;
   onToggleSharing: (isShared: boolean) => Promise<void>;
   onRegenerateLink: () => Promise<void>;
@@ -11,6 +12,7 @@ interface ShareModalProps {
 
 export const ShareModal: React.FC<ShareModalProps> = ({
   project,
+  privateAccess,
   onClose,
   onToggleSharing,
   onRegenerateLink,
@@ -18,12 +20,14 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const shareUrl = `${window.location.origin}/share/${project.shareId}`;
+  const isShared = Boolean(privateAccess?.isShared ?? project.isShared);
+  const shareId = privateAccess?.shareId || '';
+  const shareUrl = shareId ? `${window.location.origin}/share/${shareId}` : '';
 
   const handleToggle = async () => {
     setBusy(true);
     try {
-      await onToggleSharing(!project.isShared);
+      await onToggleSharing(!isShared);
     } finally {
       setBusy(false);
     }
@@ -39,6 +43,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   };
 
   const handleCopy = async () => {
+    if (!shareUrl) return;
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
@@ -66,7 +71,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
         <div
           style={{
-            background: project.isShared ? 'var(--sage-soft)' : 'var(--bg-linen)',
+            background: isShared ? 'var(--sage-soft)' : 'var(--bg-linen)',
             border: '1px solid var(--border-subtle)',
             borderRadius: 'var(--radius-md)',
             padding: '1rem',
@@ -77,19 +82,19 @@ export const ShareModal: React.FC<ShareModalProps> = ({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            {project.isShared ? (
+            {isShared ? (
               <Globe size={18} color="var(--sage)" />
             ) : (
               <Lock size={18} color="var(--ink-muted)" />
             )}
             <div>
               <strong style={{ display: 'block', fontSize: '0.92rem' }}>
-                {project.isShared ? 'Unlisted Web Link Active' : 'Private Draft'}
+                {isShared ? 'Unlisted Web Link Active' : 'Private Draft'}
               </strong>
               <span className="field-hint">
-                {project.isShared
+                {isShared
                   ? 'Anyone with the link can read this biography.'
-                  : 'Only you can view this biography.'}
+                  : 'Only you and invited contributors can view this biography.'}
               </span>
             </div>
           </div>
@@ -97,15 +102,15 @@ export const ShareModal: React.FC<ShareModalProps> = ({
           <button
             id="toggle-share-btn"
             type="button"
-            className={`btn btn-sm ${project.isShared ? 'btn-secondary' : 'btn-primary'}`}
+            className={`btn btn-sm ${isShared ? 'btn-secondary' : 'btn-primary'}`}
             disabled={busy}
             onClick={handleToggle}
           >
-            {busy ? 'Updating...' : project.isShared ? 'Make Private' : 'Enable Link'}
+            {busy ? 'Updating...' : isShared ? 'Make Private' : 'Enable Link'}
           </button>
         </div>
 
-        {project.isShared && (
+        {isShared && shareUrl && (
           <>
             <div className="field">
               <label htmlFor="share-link-input">Shareable Reader Link</label>

@@ -13,6 +13,7 @@ interface InterviewPanelProps {
   project: Project;
   interviews: InterviewTurn[];
   ideas: IdeaItem[];
+  isOwner: boolean;
   loadingQuestion: boolean;
   generatingStory: boolean;
   lastUpdateSummary: string | null;
@@ -38,6 +39,7 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
   project,
   interviews,
   ideas,
+  isOwner,
   loadingQuestion,
   generatingStory,
   lastUpdateSummary,
@@ -79,7 +81,9 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
         <div>
           <h2 style={{ fontSize: '1.3rem' }}>Interview Mode</h2>
           <p className="field-hint">
-            Every 3 answers weaves a new chapter &amp; updates your timeline.
+            {isOwner
+              ? 'Every 3 answers weaves a new chapter & updates your timeline.'
+              : 'Share your memories and perspective—the biography owner will weave answers into upcoming chapters.'}
           </p>
         </div>
       </div>
@@ -106,11 +110,12 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
             ))}
           </div>
           <span style={{ fontSize: '0.83rem', fontWeight: 500 }}>
-            {answeredCount} / 3 answers toward next chapter
+            {queuedAnswered.length} answer{queuedAnswered.length === 1 ? '' : 's'} queued
+            {queuedAnswered.length < 3 ? ' (3 per chapter)' : ' · ready to weave'}
           </span>
         </div>
 
-        {queuedAnswered.length > 0 && (
+        {isOwner && queuedAnswered.length > 0 && (
           <button
             id="update-story-now-btn"
             type="button"
@@ -135,7 +140,7 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
         <div className="banner banner-info">
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.55rem' }}>
             <span className="spinner" />
-            Weaving your answers into the biography and syncing your timeline...
+            Weaving answers into the biography and syncing the timeline...
           </span>
         </div>
       )}
@@ -146,7 +151,7 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
             <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} />
             <span>{lastUpdateSummary}</span>
           </div>
-          {project.recentSectionIds && project.recentSectionIds.length > 0 && (
+          {isOwner && project.recentSectionIds && project.recentSectionIds.length > 0 && (
             <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
               <button
                 type="button"
@@ -199,7 +204,7 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
           <p className="question-text">{pendingTurn.question}</p>
 
           <div className="field">
-            <label htmlFor="interview-answer-input" className="sr-only" style={{ display: 'none' }}>
+            <label htmlFor="interview-answer-input" style={{ display: 'none' }}>
               Your answer
             </label>
             <textarea
@@ -229,7 +234,7 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
               ) : (
                 <>
                   <Send size={14} />
-                  {queuedAnswered.length === 2
+                  {isOwner && queuedAnswered.length >= 2
                     ? 'Submit Answer & Draft Chapter'
                     : 'Submit Answer'}
                 </>
@@ -279,7 +284,7 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
         </div>
       )}
 
-      {/* Recent Q&A History */}
+      {/* Recent Q&A History with Contributor Attribution */}
       {historyTurns.length > 0 && (
         <div className="history-list">
           <span className="field-hint" style={{ fontWeight: 600 }}>
@@ -299,6 +304,12 @@ export const InterviewPanel: React.FC<InterviewPanelProps> = ({
                 </span>
               </div>
               <p className="history-a">{turn.answer}</p>
+              {turn.answeredByName && (
+                <span className="field-hint" style={{ fontSize: '0.75rem' }}>
+                  Answered by <strong>{turn.answeredByName}</strong>
+                  {turn.answeredByRelationship ? ` · ${turn.answeredByRelationship}` : ''}
+                </span>
+              )}
             </div>
           ))}
         </div>

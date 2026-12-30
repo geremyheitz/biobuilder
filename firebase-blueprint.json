@@ -2,13 +2,21 @@
   "entities": {
     "Project": {
       "title": "Biography Project",
-      "description": "A user's biography project with configuration, sharing settings, and interview batch state.",
+      "description": "A biography project with configuration, member collaboration metadata, and interview batch state. Secret share/invite tokens live in the owner-only private/access document.",
       "type": "object",
       "properties": {
         "ownerId": {
           "type": "string",
-          "description": "Firebase Auth UID of the project author.",
+          "description": "Firebase Auth UID of the project owner.",
           "maxLength": 128
+        },
+        "memberIds": {
+          "type": "array",
+          "description": "UIDs of all members (owner plus invited contributors, max 50)."
+        },
+        "members": {
+          "type": "object",
+          "description": "Map of UID to verified member metadata (name, role, relationship, joinedAt)."
         },
         "title": {
           "type": "string",
@@ -37,7 +45,7 @@
         },
         "subjectRelationship": {
           "type": "string",
-          "description": "Relationship of the subject to the author (e.g. Myself, Mother, Grandfather).",
+          "description": "Relationship of the subject to the owner (e.g. Myself, Mother, Grandfather).",
           "maxLength": 80
         },
         "pov": {
@@ -52,20 +60,15 @@
         },
         "isShared": {
           "type": "boolean",
-          "description": "Whether the unlisted read-only web link is active."
-        },
-        "shareId": {
-          "type": "string",
-          "description": "Unguessable token used in the shareable read-only link.",
-          "maxLength": 64
+          "description": "Server-managed boolean flag indicating whether an unlisted read-only web link is active."
         },
         "pendingAnswersCount": {
           "type": "integer",
-          "description": "Count of answered interview questions not yet incorporated into a story section."
+          "description": "Server-managed count of answered interview questions not yet incorporated."
         },
         "recentSectionIds": {
           "type": "array",
-          "description": "IDs of sections created or updated in the most recent story generation."
+          "description": "Server-managed IDs of sections created or updated in the most recent story generation."
         },
         "createdAt": {
           "type": "string",
@@ -80,6 +83,8 @@
       },
       "required": [
         "ownerId",
+        "memberIds",
+        "members",
         "title",
         "description",
         "scope",
@@ -89,222 +94,114 @@
         "pov",
         "tone",
         "isShared",
-        "shareId",
         "pendingAnswersCount",
         "recentSectionIds",
         "createdAt",
         "updatedAt"
       ]
     },
+    "ProjectPrivateAccess": {
+      "title": "Project Private Access Tokens",
+      "description": "Owner-only, server-written document holding secret read-only shareId and collaborator inviteId tokens.",
+      "type": "object",
+      "properties": {
+        "isShared": {
+          "type": "boolean",
+          "description": "Whether the read-only web share link is active."
+        },
+        "shareId": {
+          "type": "string",
+          "description": "Server-generated unguessable read-only share token (<projectId>_<24-hex>).",
+          "maxLength": 64
+        },
+        "invitesEnabled": {
+          "type": "boolean",
+          "description": "Whether the collaborator invite link is active."
+        },
+        "inviteId": {
+          "type": "string",
+          "description": "Server-generated unguessable contributor invite token (<projectId>_<24-hex>).",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp.",
+          "maxLength": 40
+        }
+      },
+      "required": ["isShared", "shareId", "invitesEnabled", "inviteId", "updatedAt"]
+    },
     "StorySection": {
       "title": "Story Section",
       "description": "An ordered prose section of the biography with author provenance tracking.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the project author.",
-          "maxLength": 128
-        },
-        "projectId": {
-          "type": "string",
-          "description": "Parent project document ID.",
-          "maxLength": 128
-        },
-        "title": {
-          "type": "string",
-          "description": "Chapter or section heading.",
-          "maxLength": 200
-        },
-        "content": {
-          "type": "string",
-          "description": "Prose text of the section.",
-          "maxLength": 20000
-        },
-        "order": {
-          "type": "number",
-          "description": "Display order within the biography."
-        },
-        "timeLabel": {
-          "type": "string",
-          "description": "Fuzzy or exact date label for the section.",
-          "maxLength": 120
-        },
-        "authorType": {
-          "type": "string",
-          "description": "Whether the section is AI-authored ('ai') or manually written/edited ('user', protected from direct AI edits).",
-          "pattern": "^(ai|user)$"
-        },
-        "sourceBatchId": {
-          "type": "string",
-          "description": "Identifier of the interview/revision batch that generated or updated this section.",
-          "maxLength": 64
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "ISO 8601 creation timestamp.",
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "ISO 8601 last update timestamp.",
-          "maxLength": 40
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "order": { "type": "number" },
+        "timeLabel": { "type": "string", "maxLength": 120 },
+        "authorType": { "type": "string", "pattern": "^(ai|user)$" },
+        "sourceBatchId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": [
-        "ownerId",
-        "projectId",
-        "title",
-        "content",
-        "order",
-        "timeLabel",
-        "authorType",
-        "sourceBatchId",
-        "createdAt",
-        "updatedAt"
+        "ownerId", "memberIds", "projectId", "title", "content", "order",
+        "timeLabel", "authorType", "sourceBatchId", "createdAt", "updatedAt"
       ]
     },
     "InterviewTurn": {
       "title": "Interview Turn",
-      "description": "An AI interview question and the user's answer.",
+      "description": "An AI interview question and a project member's verified attributed answer.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the project author.",
-          "maxLength": 128
-        },
-        "projectId": {
-          "type": "string",
-          "description": "Parent project document ID.",
-          "maxLength": 128
-        },
-        "question": {
-          "type": "string",
-          "description": "The AI interviewer's question.",
-          "maxLength": 2000
-        },
-        "questionType": {
-          "type": "string",
-          "description": "Purpose of the question: detail, clarify, idea_followup, or review_followup.",
-          "pattern": "^(detail|clarify|idea_followup|review_followup)$"
-        },
-        "answer": {
-          "type": "string",
-          "description": "The user's written answer.",
-          "maxLength": 10000
-        },
-        "status": {
-          "type": "string",
-          "description": "Lifecycle status: pending, answered, skipped, or incorporated.",
-          "pattern": "^(pending|answered|skipped|incorporated)$"
-        },
-        "relatedIdeaId": {
-          "type": "string",
-          "description": "Optional Idea Bank item ID this question explores.",
-          "maxLength": 64
-        },
-        "relatedCommentId": {
-          "type": "string",
-          "description": "Optional Review/Outline comment ID this question clarifies.",
-          "maxLength": 64
-        },
-        "batchId": {
-          "type": "string",
-          "description": "Batch ID once incorporated into story sections.",
-          "maxLength": 64
-        },
-        "order": {
-          "type": "number",
-          "description": "Sequential turn order."
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "ISO 8601 creation timestamp.",
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "ISO 8601 last update timestamp.",
-          "maxLength": 40
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "question": { "type": "string", "maxLength": 2000 },
+        "questionType": { "type": "string", "pattern": "^(detail|clarify|idea_followup|review_followup)$" },
+        "answer": { "type": "string", "maxLength": 10000 },
+        "answeredByUid": { "type": "string", "maxLength": 128 },
+        "answeredByName": { "type": "string", "maxLength": 120 },
+        "answeredByRelationship": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "pattern": "^(pending|answered|skipped|incorporated)$" },
+        "relatedIdeaId": { "type": "string", "maxLength": 64 },
+        "relatedCommentId": { "type": "string", "maxLength": 64 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": [
-        "ownerId",
-        "projectId",
-        "question",
-        "questionType",
-        "answer",
-        "status",
-        "relatedIdeaId",
-        "relatedCommentId",
-        "batchId",
-        "order",
-        "createdAt",
-        "updatedAt"
+        "ownerId", "memberIds", "projectId", "question", "questionType", "answer",
+        "answeredByUid", "answeredByName", "answeredByRelationship", "status",
+        "relatedIdeaId", "relatedCommentId", "batchId", "order", "createdAt", "updatedAt"
       ]
     },
     "IdeaItem": {
       "title": "Idea Bank Item",
-      "description": "A user-submitted event, period, or person for Interview mode to explore later.",
+      "description": "A member-submitted event, period, or person for Interview mode to explore later.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the project author.",
-          "maxLength": 128
-        },
-        "projectId": {
-          "type": "string",
-          "description": "Parent project document ID.",
-          "maxLength": 128
-        },
-        "category": {
-          "type": "string",
-          "description": "Type of idea: event, period, or person.",
-          "pattern": "^(event|period|person)$"
-        },
-        "title": {
-          "type": "string",
-          "description": "Short title or name for the idea.",
-          "maxLength": 200
-        },
-        "notes": {
-          "type": "string",
-          "description": "Brief notes or context about why this matters.",
-          "maxLength": 2000
-        },
-        "timeHint": {
-          "type": "string",
-          "description": "Optional fuzzy or exact time hint.",
-          "maxLength": 120
-        },
-        "status": {
-          "type": "string",
-          "description": "Exploration status: queued, exploring, or covered.",
-          "pattern": "^(queued|exploring|covered)$"
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "ISO 8601 creation timestamp.",
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "ISO 8601 last update timestamp.",
-          "maxLength": 40
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "pattern": "^(event|period|person)$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "timeHint": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "pattern": "^(queued|exploring|covered)$" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": [
-        "ownerId",
-        "projectId",
-        "category",
-        "title",
-        "notes",
-        "timeHint",
-        "status",
-        "createdAt",
-        "updatedAt"
+        "ownerId", "memberIds", "projectId", "createdByUid", "createdByName",
+        "category", "title", "notes", "timeHint", "status", "createdAt", "updatedAt"
       ]
     },
     "OutlineItem": {
@@ -312,165 +209,61 @@
       "description": "A period, event, or person on the visual timeline, kept consistent with the story.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the project author.",
-          "maxLength": 128
-        },
-        "projectId": {
-          "type": "string",
-          "description": "Parent project document ID.",
-          "maxLength": 128
-        },
-        "kind": {
-          "type": "string",
-          "description": "Timeline item type: period, event, or person.",
-          "pattern": "^(period|event|person)$"
-        },
-        "title": {
-          "type": "string",
-          "description": "Display label for the timeline item.",
-          "maxLength": 200
-        },
-        "summary": {
-          "type": "string",
-          "description": "High-level summary of this period, event, or person's role.",
-          "maxLength": 1500
-        },
-        "dateLabel": {
-          "type": "string",
-          "description": "Fuzzy or exact date label (e.g. 'Early Childhood', 'Summer 1998').",
-          "maxLength": 120
-        },
-        "sortOrder": {
-          "type": "number",
-          "description": "Chronological ordering index on the timeline."
-        },
-        "people": {
-          "type": "array",
-          "description": "Names of people associated with this period or event."
-        },
-        "relatedSectionIds": {
-          "type": "array",
-          "description": "Story section IDs that correspond to this outline item."
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "ISO 8601 creation timestamp.",
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "ISO 8601 last update timestamp.",
-          "maxLength": 40
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "pattern": "^(period|event|person)$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 1500 },
+        "dateLabel": { "type": "string", "maxLength": 120 },
+        "sortOrder": { "type": "number" },
+        "people": { "type": "array" },
+        "relatedSectionIds": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": [
-        "ownerId",
-        "projectId",
-        "kind",
-        "title",
-        "summary",
-        "dateLabel",
-        "sortOrder",
-        "people",
-        "relatedSectionIds",
-        "createdAt",
-        "updatedAt"
+        "ownerId", "memberIds", "projectId", "kind", "title", "summary",
+        "dateLabel", "sortOrder", "people", "relatedSectionIds", "createdAt", "updatedAt"
       ]
     },
     "Comment": {
       "title": "Review or AI Editorial Comment",
-      "description": "A user flag/comment on the Story or Outline view, or an AI prose/consistency note on a manually written section.",
+      "description": "A member flag/comment on the Story or Outline view, or an AI prose/consistency note on a manually written section.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the project author.",
-          "maxLength": 128
-        },
-        "projectId": {
-          "type": "string",
-          "description": "Parent project document ID.",
-          "maxLength": 128
-        },
-        "targetType": {
-          "type": "string",
-          "description": "Where the comment is attached: section, outline_item, or outline_general.",
-          "pattern": "^(section|outline_item|outline_general)$"
-        },
-        "targetId": {
-          "type": "string",
-          "description": "ID of the target StorySection or OutlineItem, or empty string for outline_general.",
-          "maxLength": 128
-        },
-        "author": {
-          "type": "string",
-          "description": "Who wrote the comment: user or ai.",
-          "pattern": "^(user|ai)$"
-        },
-        "category": {
-          "type": "string",
-          "description": "Flag category: inaccurate, unclear, style, add, remove, edit, ai_prose, or ai_consistency.",
-          "pattern": "^(inaccurate|unclear|style|add|remove|edit|ai_prose|ai_consistency)$"
-        },
-        "excerpt": {
-          "type": "string",
-          "description": "Optional quoted excerpt from the target section.",
-          "maxLength": 500
-        },
-        "body": {
-          "type": "string",
-          "description": "The comment or editorial feedback text.",
-          "maxLength": 2000
-        },
-        "suggestedText": {
-          "type": "string",
-          "description": "Optional AI-suggested revision.",
-          "maxLength": 4000
-        },
-        "status": {
-          "type": "string",
-          "description": "Comment status: open, resolved, or dismissed.",
-          "pattern": "^(open|resolved|dismissed)$"
-        },
-        "resolutionNote": {
-          "type": "string",
-          "description": "Optional note explaining how the comment was resolved.",
-          "maxLength": 1000
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "ISO 8601 creation timestamp.",
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "ISO 8601 last update timestamp.",
-          "maxLength": 40
-        }
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "pattern": "^(section|outline_item|outline_general)$" },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "author": { "type": "string", "pattern": "^(user|ai)$" },
+        "category": { "type": "string", "pattern": "^(inaccurate|unclear|style|add|remove|edit|ai_prose|ai_consistency)$" },
+        "excerpt": { "type": "string", "maxLength": 500 },
+        "body": { "type": "string", "maxLength": 2000 },
+        "suggestedText": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "pattern": "^(open|resolved|dismissed)$" },
+        "resolutionNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": [
-        "ownerId",
-        "projectId",
-        "targetType",
-        "targetId",
-        "author",
-        "category",
-        "excerpt",
-        "body",
-        "suggestedText",
-        "status",
-        "resolutionNote",
-        "createdAt",
-        "updatedAt"
+        "ownerId", "memberIds", "projectId", "createdByUid", "createdByName",
+        "targetType", "targetId", "author", "category", "excerpt", "body",
+        "suggestedText", "status", "resolutionNote", "createdAt", "updatedAt"
       ]
     }
   },
   "firestore": {
     "/projects/{projectId}": {
       "schema": "Project",
-      "description": "Biography projects owned by authenticated users."
+      "description": "Biography projects accessible to their owner and invited contributors (no secret tokens)."
+    },
+    "/projects/{projectId}/private/access": {
+      "schema": "ProjectPrivateAccess",
+      "description": "Owner-only, server-managed secret shareId and inviteId capability tokens."
     },
     "/sections/{sectionId}": {
       "schema": "StorySection",
@@ -478,11 +271,11 @@
     },
     "/interviews/{turnId}": {
       "schema": "InterviewTurn",
-      "description": "AI interview questions and user answers."
+      "description": "AI interview questions and attributed answers from project members."
     },
     "/ideas/{ideaId}": {
       "schema": "IdeaItem",
-      "description": "Idea bank items (events, periods, people) queued for interviews."
+      "description": "Idea bank items (events, periods, people) contributed by project members."
     },
     "/outlineItems/{itemId}": {
       "schema": "OutlineItem",
@@ -490,7 +283,7 @@
     },
     "/comments/{commentId}": {
       "schema": "Comment",
-      "description": "User review/outline flags and AI editorial comments on user-written sections."
+      "description": "Member review/outline flags and AI editorial comments on manually written sections."
     }
   }
 }

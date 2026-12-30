@@ -25,6 +25,8 @@ interface StoryViewProps {
   sections: StorySection[];
   comments: StoryComment[];
   mode: StudioMode;
+  isOwner: boolean;
+  currentUid: string;
   showRecentOnly: boolean;
   onToggleRecentOnly: (recentOnly: boolean) => void;
   highlightedSectionId: string | null;
@@ -70,6 +72,8 @@ export const StoryView: React.FC<StoryViewProps> = ({
   sections,
   comments,
   mode,
+  isOwner,
+  currentUid,
   showRecentOnly,
   onToggleRecentOnly,
   highlightedSectionId,
@@ -211,7 +215,7 @@ export const StoryView: React.FC<StoryViewProps> = ({
             </div>
           )}
 
-          {mode === 'edit' && (
+          {mode === 'edit' && isOwner && (
             <button
               id="add-manual-section-btn"
               type="button"
@@ -431,7 +435,7 @@ export const StoryView: React.FC<StoryViewProps> = ({
                   </div>
 
                   <div className="section-actions">
-                    {mode === 'edit' && (
+                    {mode === 'edit' && isOwner && (
                       <>
                         <button
                           type="button"
@@ -471,7 +475,7 @@ export const StoryView: React.FC<StoryViewProps> = ({
                       </>
                     )}
 
-                    {(mode === 'review' || mode === 'interview') && (
+                    {(mode === 'review' || mode === 'interview' || !isOwner) && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -640,73 +644,82 @@ export const StoryView: React.FC<StoryViewProps> = ({
               {/* Open comments (user + AI editorial notes) */}
               {sectionComments.length > 0 && (
                 <div className="comment-stack">
-                  {sectionComments.map((c) => (
-                    <div
-                      key={c.id}
-                      className={`comment-card ${c.author === 'ai' ? 'ai-comment' : ''}`}
-                    >
-                      <div className="comment-header">
-                        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                          <span
-                            className={`badge ${
-                              c.author === 'ai' ? 'badge-indigo' : 'badge-ochre'
-                            }`}
-                          >
-                            {CATEGORY_LABELS[c.category] || c.category}
-                          </span>
-                          <span className="field-hint">
-                            {c.author === 'ai' ? 'AI Editorial Note' : 'Your Review Flag'}
-                          </span>
+                  {sectionComments.map((c) => {
+                    const canDismiss = isOwner || c.createdByUid === currentUid;
+                    return (
+                      <div
+                        key={c.id}
+                        className={`comment-card ${c.author === 'ai' ? 'ai-comment' : ''}`}
+                      >
+                        <div className="comment-header">
+                          <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                            <span
+                              className={`badge ${
+                                c.author === 'ai' ? 'badge-indigo' : 'badge-ochre'
+                              }`}
+                            >
+                              {CATEGORY_LABELS[c.category] || c.category}
+                            </span>
+                            <span className="field-hint">
+                              {c.author === 'ai'
+                                ? 'AI Editorial Note'
+                                : c.createdByName
+                                ? `Flag by ${c.createdByName}`
+                                : 'Review Flag'}
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'flex', gap: '0.35rem' }}>
+                            {isOwner && c.author === 'ai' && sec.authorType === 'user' && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={isRewriting}
+                                onClick={() => onRequestRewrite(sec.id)}
+                              >
+                                <Sparkles size={12} />
+                                Rewrite with AI
+                              </button>
+                            )}
+                            {c.author === 'user' && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => onClarifyCommentInInterview(c.id)}
+                                title="Discuss this flag in Interview mode"
+                              >
+                                <MessageSquare size={12} />
+                                Clarify in Interview
+                              </button>
+                            )}
+                            {canDismiss && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => onResolveComment(c.id, 'dismissed')}
+                                title="Dismiss note"
+                              >
+                                <X size={13} />
+                              </button>
+                            )}
+                          </div>
                         </div>
 
-                        <div style={{ display: 'flex', gap: '0.35rem' }}>
-                          {c.author === 'ai' && sec.authorType === 'user' && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              disabled={isRewriting}
-                              onClick={() => onRequestRewrite(sec.id)}
-                            >
-                              <Sparkles size={12} />
-                              Rewrite with AI
-                            </button>
-                          )}
-                          {c.author === 'user' && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              onClick={() => onClarifyCommentInInterview(c.id)}
-                              title="Discuss this flag in Interview mode"
-                            >
-                              <MessageSquare size={12} />
-                              Clarify in Interview
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => onResolveComment(c.id, 'dismissed')}
-                            title="Dismiss note"
-                          >
-                            <X size={13} />
-                          </button>
-                        </div>
+                        {c.excerpt && (
+                          <div className="comment-excerpt">&ldquo;{c.excerpt}&rdquo;</div>
+                        )}
+                        <p>{c.body}</p>
+                        {c.suggestedText && (
+                          <div className="comment-suggestion">
+                            <span className="field-hint" style={{ display: 'block', marginBottom: 2 }}>
+                              Suggested phrasing:
+                            </span>
+                            {c.suggestedText}
+                          </div>
+                        )}
                       </div>
-
-                      {c.excerpt && (
-                        <div className="comment-excerpt">&ldquo;{c.excerpt}&rdquo;</div>
-                      )}
-                      <p>{c.body}</p>
-                      {c.suggestedText && (
-                        <div className="comment-suggestion">
-                          <span className="field-hint" style={{ display: 'block', marginBottom: 2 }}>
-                            Suggested phrasing:
-                          </span>
-                          {c.suggestedText}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </article>
