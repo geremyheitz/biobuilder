@@ -145,6 +145,33 @@ export async function removeProjectMemberApi(
   );
 }
 
+export async function synthesizeSpeech(params: {
+  projectId: string;
+  text: string;
+  voiceName?: string;
+}): Promise<Blob> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/ai/speak', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Could not voice question (${res.status})`);
+  }
+  return res.blob();
+}
+
+export async function transcribeAudio(params: {
+  projectId: string;
+  audioBase64: string;
+  mimeType: string;
+  question?: string;
+}): Promise<{ transcript: string }> {
+  return postJson('/api/ai/transcribe', params);
+}
+
 export async function fetchSharedStory(shareId: string): Promise<SharedStoryPayload> {
   const res = await fetch(`/api/shared/${encodeURIComponent(shareId)}`);
   const data = await res.json().catch(() => ({}));

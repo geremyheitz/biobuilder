@@ -23,11 +23,15 @@ const adminAuth = getAuth(adminApp);
 const adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 const MODEL_NAME = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+const TTS_MODEL_NAME = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts';
 const CHILD_COLLECTIONS = ['sections', 'interviews', 'ideas', 'outlineItems', 'comments'];
 const MAX_PROJECT_MEMBERS = 50;
+const ALLOWED_VOICES = new Set(['Aoede', 'Kore', 'Puck', 'Charon', 'Fenrir']);
+const ttsCache = new Map();
+const MAX_TTS_CACHE_ITEMS = 40;
 
 function nowIso() {
   return new Date().toISOString();
@@ -1750,6 +1754,203 @@ Return JSON:
     return res
       .status(err.status || 500)
       .json({ error: err.message || 'Failed to apply review comments.' });
+  }
+});
+
+function ensureWavBuffer(rawBuf, mimeType) {
+  const lower = (mimeType || '').toLowerCase();
+  if (lower.includes('wav')) {
+    return { buffer: rawBuf, contentType: 'audio/wav' };
+  }
+  if (lower.includes('pcm') || lower.includes('l16')) {
+    const rateMatch = lower.match(/rate=(\d+)/);
+    const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + rawBuf.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20);
+    header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate * 2, 28);
+    header.writeUInt16LE(2, 32);
+    header.writeUInt16LE(16, 34);
+    header.write('data', 36);
+    header.writeUInt32LE(rawBuf.length, 40);
+    return { buffer: Buffer.concat([header, rawBuf]), contentType: 'audio/wav' };
+  }
+  return { buffer: rawBuf, contentType: mimeType || 'audio/wav' };
+}
+
+// 6. Synthesize natural AI voice audio for an interview question (Owner or Contributor)
+app.post('/api/ai/speak', requireAuth, async (req, res) => {
+  const projectId = safeString(req.body?.projectId, 128);
+  const text = safeString(req.body?.text, 1200);
+  const requestedVoice = safeString(req.body?.voiceName, 32, 'Aoede');
+  const voiceName = ALLOWED_VOICES.has(requestedVoice) ? requestedVoice : 'Aoede';
+
+  if (!projectId || !text) {
+    return res.status(400).json({ error: 'projectId and text are required.' });
+  }
+
+  try {
+    // Verify caller is a project member
+    const projSnap = await adminDb.collection('projects').doc(projectId).get();
+    if (!projSnap.exists) {
+      return res.status(404).json({ error: 'Project not found.' });
+    }
+    if (!isProjectMember(projSnap.data(), req.uid)) {
+      return res.status(403).json({ error: 'You do not have access to this project.' });
+    }
+
+    const cacheKey = `${voiceName}:${text}`;
+    const cached = ttsCache.get(cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', cached.contentType);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      return res.send(cached.buffer);
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+    const response = await ai.models.generateContent({
+      model: TTS_MODEL_NAME,
+      contents: text,
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+
+    const audioPart = response.candidates?.[0]?.content?.parts?.find(
+      (p) => p.inlineData?.data
+    );
+    if (!audioPart?.inlineData?.data) {
+      return res.status(502).json({ error: 'The voice service did not return audio.' });
+    }
+
+    const rawBuf = Buffer.from(audioPart.inlineData.data, 'base64');
+    const { buffer, contentType } = ensureWavBuffer(rawBuf, audioPart.inlineData.mimeType);
+
+    if (ttsCache.size >= MAX_TTS_CACHE_ITEMS) {
+      const oldestKey = ttsCache.keys().next().value;
+      if (oldestKey) ttsCache.delete(oldestKey);
+    }
+    ttsCache.set(cacheKey, { buffer, contentType });
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Error in /api/ai/speak:', err);
+    return res
+      .status(err.status || 500)
+      .json({ error: err.message || 'Could not synthesize speech right now.' });
+  }
+});
+
+// 7. Transcribe a recorded voice answer using Gemini with biography name/place context
+app.post('/api/ai/transcribe', requireAuth, async (req, res) => {
+  const projectId = safeString(req.body?.projectId, 128);
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+  const rawMime = safeString(req.body?.mimeType, 100, 'audio/webm');
+  const question = safeString(req.body?.question, 1000);
+
+  if (!projectId || !audioBase64) {
+    return res.status(400).json({ error: 'projectId and audio recording are required.' });
+  }
+
+  // ~10MB binary ceiling (~13.5MB base64)
+  if (audioBase64.length > 14_000_000) {
+    return res.status(413).json({ error: 'Recording is too long. Please keep each clip under 4 minutes.' });
+  }
+
+  const baseMime = rawMime.split(';')[0].trim().toLowerCase();
+  const allowedMimes = new Set([
+    'audio/webm',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/aac',
+    'audio/x-m4a',
+    'audio/m4a',
+  ]);
+  const mimeType = allowedMimes.has(baseMime) ? baseMime : 'audio/webm';
+
+  try {
+    const ctx = await loadProjectContext(projectId, req.uid, { requireOwner: false });
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+    }
+
+    // Gather names & terms from the biography to improve proper-noun spelling accuracy
+    const vocabSet = new Set();
+    if (ctx.project.subjectName) vocabSet.add(ctx.project.subjectName);
+    if (ctx.project.members) {
+      Object.values(ctx.project.members).forEach((m) => {
+        if (m?.name) vocabSet.add(m.name);
+      });
+    }
+    ctx.outlineItems.forEach((item) => {
+      if (item.title) vocabSet.add(item.title);
+      (item.people || []).forEach((p) => vocabSet.add(p));
+    });
+    ctx.ideas.slice(0, 20).forEach((idea) => {
+      if (idea.title) vocabSet.add(idea.title);
+    });
+    const vocabHint = Array.from(vocabSet).slice(0, 40).join(', ');
+
+    const promptLines = [
+      'Transcribe this spoken biography interview answer accurately into clean, natural written text with proper punctuation and paragraph breaks where appropriate.',
+      'Stay completely faithful to the speaker’s own words and meaning—do not invent or embellish facts.',
+      'If the recording is silent or contains no intelligible speech, return an empty string.',
+    ];
+    if (question) {
+      promptLines.push(`Interview question being answered: "${question}"`);
+    }
+    if (vocabHint) {
+      promptLines.push(`Relevant names/topics in this biography (for spelling reference only): ${vocabHint}`);
+    }
+    promptLines.push('Return ONLY the transcript text with no preamble or commentary.');
+
+    const ai = new GoogleGenAI({ apiKey });
+    const response = await ai.models.generateContent({
+      model: MODEL_NAME,
+      contents: [
+        { text: promptLines.join('\n') },
+        {
+          inlineData: {
+            mimeType,
+            data: audioBase64,
+          },
+        },
+      ],
+      config: {
+        temperature: 0.1,
+      },
+    });
+
+    const transcript = safeString(response.text || '', 10000);
+    return res.json({ transcript });
+  } catch (err) {
+    console.error('Error in /api/ai/transcribe:', err);
+    return res
+      .status(err.status || 500)
+      .json({ error: err.message || 'Could not transcribe your recording.' });
   }
 });
 
