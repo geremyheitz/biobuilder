@@ -1,0 +1,284 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection projects/{projectId}:
+//   ownerId: string (required, immutable, <= 128), title: string (required, 1..120),
+//   description: string (required, <= 1000), scope: string ('entire_life'|'period'|'event'),
+//   scopeDescription: string (required, <= 2000), subjectName: string (required, 1..120),
+//   subjectRelationship: string (required, <= 80), pov: string ('first_person'|'third_person'),
+//   tone: string ('warm_memoir'|'conversational'|'literary'|'journalistic'|'reflective'),
+//   isShared: bool, shareId: string (required, <= 64), pendingAnswersCount: int (0..50),
+//   recentSectionIds: list (<= 20), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+// - Collection sections/{sectionId}:
+//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   title: string (1..200), content: string (<= 20000), order: number (0..100000),
+//   timeLabel: string (<= 120), authorType: string ('ai'|'user'),
+//   sourceBatchId: string (<= 64), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+// - Collection interviews/{turnId}:
+//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   question: string (1..2000), questionType: string ('detail'|'clarify'|'idea_followup'|'review_followup'),
+//   answer: string (<= 10000), status: string ('pending'|'answered'|'skipped'|'incorporated'),
+//   relatedIdeaId: string (<= 64), relatedCommentId: string (<= 64), batchId: string (<= 64),
+//   order: number (0..100000), createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+// - Collection ideas/{ideaId}:
+//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   category: string ('event'|'period'|'person'), title: string (1..200),
+//   notes: string (<= 2000), timeHint: string (<= 120), status: string ('queued'|'exploring'|'covered'),
+//   createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+// - Collection outlineItems/{itemId}:
+//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   kind: string ('period'|'event'|'person'), title: string (1..200),
+//   summary: string (<= 1500), dateLabel: string (<= 120), sortOrder: number (0..100000),
+//   people: list (<= 30), relatedSectionIds: list (<= 20),
+//   createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+// - Collection comments/{commentId}:
+//   ownerId: string (immutable, <= 128), projectId: string (immutable, <= 128),
+//   targetType: string ('section'|'outline_item'|'outline_general'), targetId: string (<= 128),
+//   author: string ('user'|'ai'), category: string ('inaccurate'|'unclear'|'style'|'add'|'remove'|'edit'|'ai_prose'|'ai_consistency'),
+//   excerpt: string (<= 500), body: string (1..2000), suggestedText: string (<= 4000),
+//   status: string ('open'|'resolved'|'dismissed'), resolutionNote: string (<= 1000),
+//   createdAt: string (immutable, 10..40), updatedAt: string (10..40)
+//
+// Access Matrix (single-owner biography studio; public share links & sharing state are server-managed via Admin SDK):
+// - projects: get/list/delete: owner; create: authenticated owner with initial safe state (isShared==false, shareId=='', pendingAnswersCount==0, recentSectionIds==[]); update: owner (immutable: ownerId, createdAt, shareId, isShared, recentSectionIds)
+// - sections: get/list/delete: owner; create: owner of parent project with authorType == 'user'; update: owner (immutable: ownerId, projectId, createdAt)
+// - interviews: get/list/delete: owner; create: server-only (Admin SDK); update: owner transitioning pending -> answered (only answer, status, updatedAt)
+// - ideas: get/list/delete: owner; create: owner of parent project with status == 'queued'; update: owner (immutable: ownerId, projectId, createdAt)
+// - outlineItems: get/list/delete: owner; create/update: server-only (Admin SDK)
+// - comments: get/list/delete: owner; create: owner of parent project with author == 'user' and status == 'open'; update: owner (only status, resolutionNote, updatedAt)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isIncomingOwner() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function projectOwnedByCaller(projectId) {
+      return projectId is string
+        && projectId.size() >= 1
+        && projectId.size() <= 128
+        && exists(/databases/$(database)/documents/projects/$(projectId))
+        && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidIsoString(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'scope', 'scopeDescription',
+          'subjectName', 'subjectRelationship', 'pov', 'tone', 'isShared',
+          'shareId', 'pendingAnswersCount', 'recentSectionIds', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'scope', 'scopeDescription',
+          'subjectName', 'subjectRelationship', 'pov', 'tone', 'isShared',
+          'shareId', 'pendingAnswersCount', 'recentSectionIds', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && data.scope in ['entire_life', 'period', 'event']
+        && data.scopeDescription is string && data.scopeDescription.size() <= 2000
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120
+        && data.subjectRelationship is string && data.subjectRelationship.size() <= 80
+        && data.pov in ['first_person', 'third_person']
+        && data.tone in ['warm_memoir', 'conversational', 'literary', 'journalistic', 'reflective']
+        && data.isShared is bool
+        && data.shareId is string && data.shareId.size() <= 64
+        && data.pendingAnswersCount is int && data.pendingAnswersCount >= 0 && data.pendingAnswersCount <= 50
+        && data.recentSectionIds is list && data.recentSectionIds.size() <= 20
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidSection(data) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'title', 'content', 'order',
+          'timeLabel', 'authorType', 'sourceBatchId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'title', 'content', 'order',
+          'timeLabel', 'authorType', 'sourceBatchId', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 20000
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && data.timeLabel is string && data.timeLabel.size() <= 120
+        && data.authorType in ['ai', 'user']
+        && data.sourceBatchId is string && data.sourceBatchId.size() <= 64
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidInterview(data) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'question', 'questionType', 'answer',
+          'status', 'relatedIdeaId', 'relatedCommentId', 'batchId', 'order',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'question', 'questionType', 'answer',
+          'status', 'relatedIdeaId', 'relatedCommentId', 'batchId', 'order',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
+        && data.question is string && data.question.size() >= 1 && data.question.size() <= 2000
+        && data.questionType in ['detail', 'clarify', 'idea_followup', 'review_followup']
+        && data.answer is string && data.answer.size() <= 10000
+        && data.status in ['pending', 'answered', 'skipped', 'incorporated']
+        && data.relatedIdeaId is string && data.relatedIdeaId.size() <= 64
+        && data.relatedCommentId is string && data.relatedCommentId.size() <= 64
+        && data.batchId is string && data.batchId.size() <= 64
+        && data.order is number && data.order >= 0 && data.order <= 100000
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidIdea(data) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'category', 'title', 'notes',
+          'timeHint', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'category', 'title', 'notes',
+          'timeHint', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
+        && data.category in ['event', 'period', 'person']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.notes is string && data.notes.size() <= 2000
+        && data.timeHint is string && data.timeHint.size() <= 120
+        && data.status in ['queued', 'exploring', 'covered']
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidComment(data) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'targetType', 'targetId', 'author',
+          'category', 'excerpt', 'body', 'suggestedText', 'status',
+          'resolutionNote', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'targetType', 'targetId', 'author',
+          'category', 'excerpt', 'body', 'suggestedText', 'status',
+          'resolutionNote', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128
+        && data.targetType in ['section', 'outline_item', 'outline_general']
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.author in ['user', 'ai']
+        && data.category in ['inaccurate', 'unclear', 'style', 'add', 'remove', 'edit', 'ai_prose', 'ai_consistency']
+        && data.excerpt is string && data.excerpt.size() <= 500
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.suggestedText is string && data.suggestedText.size() <= 4000
+        && data.status in ['open', 'resolved', 'dismissed']
+        && data.resolutionNote is string && data.resolutionNote.size() <= 1000
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
+    match /projects/{projectId} {
+      allow get, list: if isDocOwner();
+      allow create: if isIncomingOwner()
+        && isValidProject(request.resource.data)
+        && request.resource.data.isShared == false
+        && request.resource.data.shareId == ''
+        && request.resource.data.pendingAnswersCount == 0
+        && request.resource.data.recentSectionIds.size() == 0;
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt', 'shareId', 'isShared', 'recentSectionIds'])
+        && isValidProject(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /sections/{sectionId} {
+      allow get, list: if isDocOwner();
+      allow create: if isIncomingOwner()
+        && projectOwnedByCaller(request.resource.data.projectId)
+        && request.resource.data.authorType == 'user'
+        && isValidSection(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'projectId', 'createdAt'])
+        && isValidSection(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /interviews/{turnId} {
+      allow get, list: if isDocOwner();
+      allow create: if false;
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'projectId', 'question', 'questionType',
+          'relatedIdeaId', 'relatedCommentId', 'batchId', 'order', 'createdAt'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['answer', 'status', 'updatedAt'])
+        && resource.data.status == 'pending'
+        && isValidInterview(request.resource.data)
+        && request.resource.data.status == 'answered'
+        && request.resource.data.answer.size() >= 1;
+      allow delete: if isDocOwner();
+    }
+
+    match /ideas/{ideaId} {
+      allow get, list: if isDocOwner();
+      allow create: if isIncomingOwner()
+        && projectOwnedByCaller(request.resource.data.projectId)
+        && request.resource.data.status == 'queued'
+        && isValidIdea(request.resource.data);
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged(['ownerId', 'projectId', 'createdAt'])
+        && isValidIdea(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /outlineItems/{itemId} {
+      allow get, list: if isDocOwner();
+      allow create, update: if false;
+      allow delete: if isDocOwner();
+    }
+
+    match /comments/{commentId} {
+      allow get, list: if isDocOwner();
+      allow create: if isIncomingOwner()
+        && projectOwnedByCaller(request.resource.data.projectId)
+        && isValidComment(request.resource.data)
+        && request.resource.data.author == 'user'
+        && request.resource.data.category in ['inaccurate', 'unclear', 'style', 'add', 'remove', 'edit']
+        && request.resource.data.status == 'open'
+        && request.resource.data.suggestedText == ''
+        && request.resource.data.resolutionNote == '';
+      allow update: if isDocOwner()
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'projectId', 'targetType', 'targetId', 'author',
+          'category', 'excerpt', 'body', 'suggestedText', 'createdAt'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolutionNote', 'updatedAt'])
+        && isValidComment(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
